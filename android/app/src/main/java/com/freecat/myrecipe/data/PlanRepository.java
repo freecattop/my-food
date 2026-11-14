@@ -7,11 +7,14 @@ import androidx.room.Transaction;
 
 import com.freecat.myrecipe.db.AppDatabase;
 import com.freecat.myrecipe.db.entity.Category;
+import com.freecat.myrecipe.db.entity.Ingredient;
 import com.freecat.myrecipe.db.entity.Plan;
 import com.freecat.myrecipe.db.entity.Recipe;
+import com.freecat.myrecipe.db.entity.RecipeStep;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -190,10 +193,25 @@ public class PlanRepository {
     }
 
     private void ensureInitialPlan() {
-        if (database.planDao().count() == 0) {
-            Plan initialPlan = createPlan("方案一");
-            preferences.edit().putLong(SELECTED_PLAN_ID, initialPlan.id).apply();
+        if (database.planDao().count() != 0) {
+            return;
         }
+        Plan initialPlan = database.runInTransaction(() -> {
+            if (database.planDao().count() != 0) {
+                return database.planDao().list().get(0);
+            }
+            long now = System.currentTimeMillis();
+            Plan plan = new Plan();
+            plan.name = "方案一";
+            plan.createdAt = now;
+            plan.updatedAt = now;
+            plan.lastOpenedAt = now;
+            plan.id = database.planDao().insert(plan);
+            createDefaultCategories(plan.id);
+            createBuiltInRecipes(plan.id);
+            return plan;
+        });
+        preferences.edit().putLong(SELECTED_PLAN_ID, initialPlan.id).apply();
     }
 
     private void createDefaultCategories(long planId) {
@@ -205,6 +223,73 @@ public class PlanRepository {
             category.sortOrder = i;
             database.categoryDao().insert(category);
         }
+    }
+
+    private void createBuiltInRecipes(long planId) {
+        Category category = database.categoryDao().findByName(planId, "家常小炒");
+        if (category == null) {
+            category = database.categoryDao().findSystemCategory(planId);
+        }
+        if (category == null) {
+            throw new IllegalStateException("未找到默认分类");
+        }
+        insertBuiltInRecipe(planId, category.id, "番茄炒蛋", 10, 1,
+                new String[][]{{"番茄", "2个"}, {"鸡蛋", "3个"}, {"盐", "少许"}, {"白糖", "少许"}},
+                new String[]{"番茄切块，鸡蛋打散后加少许盐。", "热油炒鸡蛋至凝固，盛出备用。", "余油下番茄炒出汁，加入白糖和盐调味。", "倒回鸡蛋翻炒均匀后出锅。"},
+                new int[]{0, 60, 120, 30});
+        insertBuiltInRecipe(planId, category.id, "红烧肉", 55, 3,
+                new String[][]{{"五花肉", "500克"}, {"冰糖", "适量"}, {"葱", "适量"}, {"姜", "适量"}, {"八角", "2个"}, {"生抽", "适量"}, {"老抽", "少许"}, {"料酒", "适量"}},
+                new String[]{"五花肉切块，冷水下锅焯水，撇去血沫后捞出。", "锅中放冰糖炒出糖色，下肉块翻炒至均匀上色。", "加入葱姜、八角、生抽、老抽和料酒炒香。", "加水没过肉，小火炖40分钟后大火收汁。"},
+                new int[]{0, 0, 0, 2400});
+        insertBuiltInRecipe(planId, category.id, "蒜蓉西兰花", 8, 1,
+                new String[][]{{"西兰花", "1颗"}, {"蒜", "3瓣"}, {"盐", "少许"}, {"蚝油", "少许"}},
+                new String[]{"西兰花掰成小朵，焯水1分钟后捞出沥干。", "蒜切末，热油爆香蒜末。", "下西兰花大火翻炒，加入盐和少许蚝油调味，炒1分钟出锅。"},
+                new int[]{60, 0, 60});
+        insertBuiltInRecipe(planId, category.id, "可乐鸡翅", 25, 2,
+                new String[][]{{"鸡翅", "8个"}, {"可乐", "1罐"}, {"姜", "适量"}, {"生抽", "适量"}},
+                new String[]{"鸡翅两面划刀，焯水或煎至微黄。", "加入姜片、生抽和可乐，可乐以没过鸡翅为宜。", "中火煮15分钟后，大火收汁至浓稠。"},
+                new int[]{0, 0, 900});
+        insertBuiltInRecipe(planId, category.id, "麻婆豆腐", 15, 2,
+                new String[][]{{"嫩豆腐", "1盒"}, {"肉末", "100克"}, {"豆瓣酱", "1勺"}, {"蒜", "2瓣"}, {"花椒粉", "少许"}, {"葱花", "适量"}},
+                new String[]{"嫩豆腐切块，在淡盐水中焯一下后捞出。", "炒香豆瓣酱、蒜末和肉末。", "加水烧开，放入豆腐煮3分钟。", "勾薄芡，撒花椒粉和葱花后出锅。"},
+                new int[]{0, 0, 180, 0});
+    }
+
+    private void insertBuiltInRecipe(long planId, long categoryId, String title, int cookTime, int difficulty,
+                                     String[][] ingredientValues, String[] stepDescriptions, int[] timerSeconds) {
+        Recipe recipe = new Recipe();
+        recipe.planId = planId;
+        recipe.categoryId = categoryId;
+        recipe.title = title;
+        recipe.coverImage = null;
+        recipe.cookTime = cookTime;
+        recipe.difficulty = difficulty;
+        recipe.notes = "";
+        recipe.updatedAt = System.currentTimeMillis();
+        recipe.id = database.recipeDao().insert(recipe);
+
+        List<Ingredient> ingredients = new ArrayList<>();
+        for (int index = 0; index < ingredientValues.length; index++) {
+            Ingredient ingredient = new Ingredient();
+            ingredient.recipeId = recipe.id;
+            ingredient.name = ingredientValues[index][0];
+            ingredient.amount = ingredientValues[index][1];
+            ingredient.sortOrder = index;
+            ingredients.add(ingredient);
+        }
+        database.ingredientDao().insertAll(ingredients);
+
+        List<RecipeStep> steps = new ArrayList<>();
+        for (int index = 0; index < stepDescriptions.length; index++) {
+            RecipeStep step = new RecipeStep();
+            step.recipeId = recipe.id;
+            step.stepNumber = index + 1;
+            step.description = stepDescriptions[index];
+            step.stepImage = null;
+            step.timerSeconds = timerSeconds[index];
+            steps.add(step);
+        }
+        database.recipeStepDao().insertAll(steps);
     }
 
     private long getSelectedPlanId() {
