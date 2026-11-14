@@ -25,7 +25,7 @@ public class AndroidBridge {
     }
 
     @JavascriptInterface
-    public void getBootstrapState(String callbackId) {
+    public void getBootstrapState(String ignoredRequestJson, String callbackId) {
         execute(callbackId, new BridgeWork() {
             @Override
             public Object run() {

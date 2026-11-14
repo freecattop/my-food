@@ -1,23 +1,31 @@
 <script setup>
-import { onMounted } from 'vue'
+import { onMounted, ref } from 'vue'
 import { showFailToast } from 'vant'
 import { useAppStore } from './stores/app'
 
 const store = useAppStore()
+const loadError = ref('')
 
-onMounted(async () => {
+async function initialize() {
+  loadError.value = ''
   try {
     await store.refresh()
   } catch (error) {
-    showFailToast(error.message || '数据加载失败')
+    loadError.value = error.message || '数据加载失败'
+    showFailToast(loadError.value)
   }
-})
+}
+
+onMounted(initialize)
 </script>
 
 <template>
   <van-config-provider theme="light">
     <main class="app-shell">
-      <van-loading v-if="!store.state.initialized" class="page-loading" vertical>正在准备菜谱本</van-loading>
+      <van-loading v-if="!store.state.initialized && !loadError" class="page-loading" vertical>正在准备菜谱本</van-loading>
+      <van-empty v-else-if="!store.state.initialized" class="page-loading" image="error" :description="loadError">
+        <van-button type="primary" size="small" @click="initialize">重新加载</van-button>
+      </van-empty>
       <router-view v-else />
     </main>
   </van-config-provider>
