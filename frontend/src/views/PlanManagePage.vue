@@ -1,0 +1,134 @@
+<script setup>
+import { computed, ref } from 'vue'
+import { showConfirmDialog, showFailToast, showSuccessToast } from 'vant'
+import { useRouter } from 'vue-router'
+import NameEditorPopup from '../components/NameEditorPopup.vue'
+import { useAppStore } from '../stores/app'
+
+const router = useRouter()
+const store = useAppStore()
+const editorVisible = ref(false)
+const editorMode = ref('create')
+const editingPlan = ref(null)
+const canDeletePlans = computed(() => store.state.plans.length > 1)
+
+function openCreate() {
+  editorMode.value = 'create'
+  editingPlan.value = null
+  editorVisible.value = true
+}
+
+function openRename(plan) {
+  editorMode.value = 'rename'
+  editingPlan.value = plan
+  editorVisible.value = true
+}
+
+async function saveName(name) {
+  try {
+    if (editorMode.value === 'create') await store.createPlan(name)
+    else await store.renamePlan(editingPlan.value.id, name)
+    editorVisible.value = false
+    showSuccessToast(editorMode.value === 'create' ? '方案已创建' : '名称已更新')
+  } catch (error) {
+    showFailToast(error.message || '操作失败')
+  }
+}
+
+async function selectPlan(plan) {
+  try {
+    await store.selectPlan(plan.id)
+    router.replace('/')
+  } catch (error) {
+    showFailToast(error.message || '切换失败')
+  }
+}
+
+async function clearPlan(plan) {
+  try {
+    await showConfirmDialog({ title: '清空方案', message: `将删除“${plan.name}”中的全部菜谱和图片，此操作无法恢复。`, confirmButtonText: '清空' })
+    await store.clearPlan(plan.id)
+    showSuccessToast('方案已清空')
+  } catch (error) {
+    if (error?.message) showFailToast(error.message)
+  }
+}
+
+async function deletePlan(plan) {
+  try {
+    await showConfirmDialog({ title: '删除方案', message: `将删除“${plan.name}”及其全部分类、菜谱和图片，此操作无法恢复。`, confirmButtonText: '删除' })
+    await store.deletePlan(plan.id)
+    showSuccessToast('方案已删除')
+  } catch (error) {
+    if (error?.message) showFailToast(error.message)
+  }
+}
+</script>
+
+<template>
+  <section class="page">
+    <header class="page-header manage-header">
+      <van-nav-bar title="方案管理" left-text="返回" left-arrow @click-left="router.back()" />
+      <p class="page-subtitle">每个方案保存一组独立的菜谱和分类</p>
+    </header>
+
+    <section class="surface">
+      <van-cell-group inset>
+        <van-cell
+          v-for="plan in store.state.plans"
+          :key="plan.id"
+          :title="plan.name"
+          :label="plan.id === store.state.selectedPlanId ? '当前使用中' : '点击切换到此方案'"
+          is-link
+          @click="selectPlan(plan)"
+        >
+          <template #right-icon>
+            <div class="plan-actions" @click.stop>
+              <van-button size="small" plain type="primary" @click="openRename(plan)">改名</van-button>
+              <van-button size="small" plain type="danger" :disabled="!canDeletePlans" @click="deletePlan(plan)">删除</van-button>
+            </div>
+          </template>
+        </van-cell>
+      </van-cell-group>
+    </section>
+
+    <section v-if="store.currentPlan.value" class="surface">
+      <van-cell title="清空当前方案" label="保留方案和分类，删除全部菜谱和图片" is-link @click="clearPlan(store.currentPlan.value)" />
+    </section>
+
+    <div class="page-actions safe-area-bottom">
+      <van-button block type="primary" icon="plus" @click="openCreate">新建方案</van-button>
+    </div>
+
+    <NameEditorPopup
+      v-model:show="editorVisible"
+      :title="editorMode === 'create' ? '新建方案' : '重命名方案'"
+      :initial-value="editingPlan?.name || ''"
+      placeholder="输入方案名称"
+      @submit="saveName"
+    />
+  </section>
+</template>
+
+<style scoped>
+.manage-header {
+  padding: 0 0 12px;
+}
+
+.manage-header :deep(.van-nav-bar) {
+  background: transparent;
+}
+
+.manage-header .page-subtitle {
+  margin: 0 20px;
+}
+
+.plan-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.page-actions {
+  margin: 20px 16px 0;
+}
+</style>

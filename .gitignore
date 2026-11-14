@@ -1,0 +1,13 @@
+node_modules/
+frontend/node_modules/
+.npm-cache/
+android/.gradle/
+android/build/
+android/app/build/
+android/app/src/main/assets/web/
+android/local.properties
+android/.idea/
+*.iml
+*.jks
+*.keystore
+key.properties

@@ -1,0 +1,12 @@
+{
+  "name": "blue-flavor-recipe",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev:web": "npm --prefix frontend run dev",
+    "build:web": "npm --prefix frontend run build",
+    "build:apk": "npm run build:web && cd android && gradlew.bat assembleDebug",
+    "build:apk:win": "npm run build:apk",
+    "install:apk": "adb install -r android/app/build/outputs/apk/debug/app-debug.apk"
+  }
+}

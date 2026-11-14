@@ -1,0 +1,225 @@
+package com.freecat.myrecipe.data;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+import androidx.room.Transaction;
+
+import com.freecat.myrecipe.db.AppDatabase;
+import com.freecat.myrecipe.db.entity.Category;
+import com.freecat.myrecipe.db.entity.Plan;
+import com.freecat.myrecipe.db.entity.Recipe;
+
+import java.util.List;
+
+public class PlanRepository {
+    public static final String UNCATEGORIZED_NAME = "未分类";
+    private static final String PREFERENCES = "blue_flavor_recipe";
+    private static final String SELECTED_PLAN_ID = "selected_plan_id";
+    private static final String[] DEFAULT_CATEGORY_NAMES = {
+            UNCATEGORIZED_NAME, "家常小炒", "汤羹煲仔", "烘焙甜点", "减脂轻食"
+    };
+
+    private final AppDatabase database;
+    private final SharedPreferences preferences;
+
+    public PlanRepository(Context context) {
+        database = AppDatabase.getInstance(context);
+        preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE);
+    }
+
+    public BootstrapState getBootstrapState() {
+        ensureInitialPlan();
+        long selectedPlanId = getSelectedPlanId();
+        List<Plan> plans = database.planDao().list();
+        Plan selectedPlan = database.planDao().findById(selectedPlanId);
+        if (selectedPlan == null && !plans.isEmpty()) {
+            selectedPlan = plans.get(0);
+            selectPlan(selectedPlan.id);
+        }
+        BootstrapState state = new BootstrapState();
+        state.plans = plans;
+        state.selectedPlanId = selectedPlan == null ? 0L : selectedPlan.id;
+        state.categories = selectedPlan == null ? java.util.Collections.<Category>emptyList()
+                : database.categoryDao().listByPlan(selectedPlan.id);
+        state.recipes = selectedPlan == null ? java.util.Collections.<Recipe>emptyList()
+                : database.recipeDao().listByPlan(selectedPlan.id);
+        return state;
+    }
+
+    public Plan createPlan(String name) {
+        final String normalizedName = requiredText(name, 30, "方案名称");
+        return database.runInTransaction(() -> {
+            if (database.planDao().findByName(normalizedName) != null) {
+                throw new IllegalArgumentException("方案名称已存在");
+            }
+            long now = System.currentTimeMillis();
+            Plan plan = new Plan();
+            plan.name = normalizedName;
+            plan.createdAt = now;
+            plan.updatedAt = now;
+            plan.lastOpenedAt = now;
+            plan.id = database.planDao().insert(plan);
+            createDefaultCategories(plan.id);
+            return plan;
+        });
+    }
+
+    public void renamePlan(long planId, String name) {
+        final String normalizedName = requiredText(name, 30, "方案名称");
+        database.runInTransaction(() -> {
+            Plan plan = requiredPlan(planId);
+            Plan sameNamePlan = database.planDao().findByName(normalizedName);
+            if (sameNamePlan != null && sameNamePlan.id != plan.id) {
+                throw new IllegalArgumentException("方案名称已存在");
+            }
+            plan.name = normalizedName;
+            plan.updatedAt = System.currentTimeMillis();
+            database.planDao().update(plan);
+        });
+    }
+
+    public void selectPlan(long planId) {
+        Plan plan = requiredPlan(planId);
+        long now = System.currentTimeMillis();
+        database.planDao().markOpened(plan.id, now);
+        preferences.edit().putLong(SELECTED_PLAN_ID, plan.id).apply();
+    }
+
+    public void deletePlan(long planId) {
+        database.runInTransaction(() -> {
+            if (database.planDao().count() <= 1) {
+                throw new IllegalArgumentException("至少保留一个方案");
+            }
+            Plan plan = requiredPlan(planId);
+            database.planDao().delete(plan);
+            if (getSelectedPlanId() == planId) {
+                List<Plan> remainingPlans = database.planDao().list();
+                if (!remainingPlans.isEmpty()) {
+                    selectPlan(remainingPlans.get(0).id);
+                }
+            }
+        });
+    }
+
+    public void clearPlan(long planId) {
+        database.runInTransaction(() -> {
+            requiredPlan(planId);
+            database.recipeDao().deleteByPlan(planId);
+        });
+    }
+
+    public Category createCategory(long planId, String name) {
+        final String normalizedName = requiredText(name, 30, "分类名称");
+        return database.runInTransaction(() -> {
+            requiredPlan(planId);
+            if (database.categoryDao().findByName(planId, normalizedName) != null) {
+                throw new IllegalArgumentException("分类名称已存在");
+            }
+            Category category = new Category();
+            category.planId = planId;
+            category.name = normalizedName;
+            category.system = false;
+            category.sortOrder = database.categoryDao().countByPlan(planId);
+            category.id = database.categoryDao().insert(category);
+            return category;
+        });
+    }
+
+    public void renameCategory(long categoryId, String name) {
+        final String normalizedName = requiredText(name, 30, "分类名称");
+        database.runInTransaction(() -> {
+            Category category = requiredCategory(categoryId);
+            if (category.system) {
+                throw new IllegalArgumentException("未分类不可重命名");
+            }
+            Category sameNameCategory = database.categoryDao().findByName(category.planId, normalizedName);
+            if (sameNameCategory != null && sameNameCategory.id != category.id) {
+                throw new IllegalArgumentException("分类名称已存在");
+            }
+            category.name = normalizedName;
+            database.categoryDao().update(category);
+        });
+    }
+
+    public void deleteCategory(long categoryId) {
+        database.runInTransaction(() -> {
+            Category category = requiredCategory(categoryId);
+            if (category.system) {
+                throw new IllegalArgumentException("未分类不可删除");
+            }
+            Category uncategorized = database.categoryDao().findSystemCategory(category.planId);
+            if (uncategorized == null) {
+                throw new IllegalStateException("未找到未分类");
+            }
+            database.recipeDao().moveCategoryRecipes(category.id, uncategorized.id, System.currentTimeMillis());
+            database.categoryDao().delete(category);
+        });
+    }
+
+    public int getPlanRecipeCount(long planId) {
+        requiredPlan(planId);
+        return database.recipeDao().countByPlan(planId);
+    }
+
+    public int getCategoryRecipeCount(long categoryId) {
+        requiredCategory(categoryId);
+        return database.recipeDao().countByCategory(categoryId);
+    }
+
+    private void ensureInitialPlan() {
+        if (database.planDao().count() == 0) {
+            Plan initialPlan = createPlan("方案一");
+            preferences.edit().putLong(SELECTED_PLAN_ID, initialPlan.id).apply();
+        }
+    }
+
+    private void createDefaultCategories(long planId) {
+        for (int i = 0; i < DEFAULT_CATEGORY_NAMES.length; i++) {
+            Category category = new Category();
+            category.planId = planId;
+            category.name = DEFAULT_CATEGORY_NAMES[i];
+            category.system = i == 0;
+            category.sortOrder = i;
+            database.categoryDao().insert(category);
+        }
+    }
+
+    private long getSelectedPlanId() {
+        return preferences.getLong(SELECTED_PLAN_ID, 0L);
+    }
+
+    private Plan requiredPlan(long planId) {
+        Plan plan = database.planDao().findById(planId);
+        if (plan == null) {
+            throw new IllegalArgumentException("方案不存在");
+        }
+        return plan;
+    }
+
+    private Category requiredCategory(long categoryId) {
+        Category category = database.categoryDao().findById(categoryId);
+        if (category == null) {
+            throw new IllegalArgumentException("分类不存在");
+        }
+        return category;
+    }
+
+    private String requiredText(String value, int maxLength, String fieldName) {
+        String normalizedValue = value == null ? "" : value.trim();
+        if (normalizedValue.length() == 0) {
+            throw new IllegalArgumentException(fieldName + "不能为空");
+        }
+        if (normalizedValue.length() > maxLength) {
+            throw new IllegalArgumentException(fieldName + "不能超过" + maxLength + "字");
+        }
+        return normalizedValue;
+    }
+
+    public static class BootstrapState {
+        public List<Plan> plans;
+        public long selectedPlanId;
+        public List<Category> categories;
+        public List<Recipe> recipes;
+    }
+}
