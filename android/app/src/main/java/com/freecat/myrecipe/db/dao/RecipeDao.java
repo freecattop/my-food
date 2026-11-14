@@ -25,6 +25,9 @@ public interface RecipeDao {
     @Query("SELECT * FROM recipes WHERE planId = :planId ORDER BY updatedAt DESC")
     List<Recipe> listByPlan(long planId);
 
+    @Query("SELECT coverImage FROM recipes WHERE planId = :planId AND coverImage IS NOT NULL AND coverImage != ''")
+    List<String> listCoverImageNamesByPlan(long planId);
+
     @Query("DELETE FROM recipes WHERE planId = :planId")
     void deleteByPlan(long planId);
 }

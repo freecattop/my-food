@@ -35,7 +35,7 @@ function openRecipeEditor() {
     </header>
 
     <div class="home-content">
-      <van-search v-model="keyword" shape="round" placeholder="搜索菜名或食材" />
+      <van-search v-model="keyword" shape="round" placeholder="搜索菜名" />
       <div class="category-row" role="tablist" aria-label="分类筛选">
         <button class="category-chip" :class="{ active: categoryId === 0 }" type="button" @click="categoryId = 0">全部</button>
         <button
@@ -94,7 +94,8 @@ function openRecipeEditor() {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  padding: 0;
+  position: relative;
+  padding: 0 26px 0 0;
   color: #172033;
   text-align: left;
 }
@@ -112,7 +113,8 @@ function openRecipeEditor() {
 
 .plan-arrow {
   position: absolute;
-  margin: 20px 0 0 calc(100% + 6px);
+  right: 0;
+  bottom: 3px;
   color: #94a3b8;
   font-size: 22px;
 }

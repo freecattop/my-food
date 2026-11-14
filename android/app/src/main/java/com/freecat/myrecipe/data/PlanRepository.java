@@ -10,7 +10,11 @@ import com.freecat.myrecipe.db.entity.Category;
 import com.freecat.myrecipe.db.entity.Plan;
 import com.freecat.myrecipe.db.entity.Recipe;
 
+import java.io.File;
+import java.io.IOException;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 public class PlanRepository {
     public static final String UNCATEGORIZED_NAME = "未分类";
@@ -22,10 +26,12 @@ public class PlanRepository {
 
     private final AppDatabase database;
     private final SharedPreferences preferences;
+    private final File imagesDir;
 
     public PlanRepository(Context context) {
         database = AppDatabase.getInstance(context);
         preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE);
+        imagesDir = new File(context.getApplicationContext().getFilesDir(), "images");
     }
 
     public BootstrapState getBootstrapState() {
@@ -87,6 +93,7 @@ public class PlanRepository {
     }
 
     public void deletePlan(long planId) {
+        Set<String> imageFileNames = collectPlanImageFileNames(planId);
         database.runInTransaction(() -> {
             if (database.planDao().count() <= 1) {
                 throw new IllegalArgumentException("至少保留一个方案");
@@ -100,13 +107,16 @@ public class PlanRepository {
                 }
             }
         });
+        deleteImageFiles(imageFileNames);
     }
 
     public void clearPlan(long planId) {
+        Set<String> imageFileNames = collectPlanImageFileNames(planId);
         database.runInTransaction(() -> {
             requiredPlan(planId);
             database.recipeDao().deleteByPlan(planId);
         });
+        deleteImageFiles(imageFileNames);
     }
 
     public Category createCategory(long planId, String name) {
@@ -203,6 +213,42 @@ public class PlanRepository {
             throw new IllegalArgumentException("分类不存在");
         }
         return category;
+    }
+
+    private Set<String> collectPlanImageFileNames(long planId) {
+        Set<String> imageFileNames = new HashSet<>();
+        imageFileNames.addAll(database.recipeDao().listCoverImageNamesByPlan(planId));
+        imageFileNames.addAll(database.recipeStepDao().listStepImageNamesByPlan(planId));
+        return imageFileNames;
+    }
+
+    private void deleteImageFiles(Set<String> imageFileNames) {
+        for (String imageFileName : imageFileNames) {
+            if (!isSafeImageFileName(imageFileName)) {
+                continue;
+            }
+            try {
+                File canonicalImagesDir = imagesDir.getCanonicalFile();
+                File imageFile = new File(canonicalImagesDir, imageFileName).getCanonicalFile();
+                if (canonicalImagesDir.equals(imageFile.getParentFile())) {
+                    imageFile.delete();
+                }
+            } catch (IOException ignored) {
+                // 图片文件清理失败不应影响已完成的数据删除。
+            }
+        }
+    }
+
+    private boolean isSafeImageFileName(String imageFileName) {
+        return imageFileName != null
+                && imageFileName.equals(imageFileName.trim())
+                && imageFileName.length() > 0
+                && !imageFileName.equals(".")
+                && !imageFileName.equals("..")
+                && !imageFileName.contains("..")
+                && !imageFileName.contains("/")
+                && !imageFileName.contains("\\")
+                && !imageFileName.contains(File.separator);
     }
 
     private String requiredText(String value, int maxLength, String fieldName) {
