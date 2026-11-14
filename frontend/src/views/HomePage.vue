@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { showFailToast, showToast } from 'vant'
+import { showFailToast } from 'vant'
 import { useRouter } from 'vue-router'
 import { imageUrl } from '../utils/bridge'
 import { useAppStore } from '../stores/app'
@@ -92,7 +92,7 @@ onBeforeUnmount(() => {
           <span>{{ currentPlan?.name || '方案一' }}</span>
           <van-icon name="arrow-down" size="12" />
         </button>
-        <button class="data-button" type="button" aria-label="数据与分享" @click="showToast('数据与分享将在后续阶段接入')">
+        <button class="data-button" type="button" aria-label="数据与分享" @click="router.push('/data-share')">
           <van-icon name="share-o" size="21" />
         </button>
       </div>
@@ -165,7 +165,7 @@ onBeforeUnmount(() => {
 }
 
 .home-header {
-  padding: 22px 20px 10px;
+  padding: max(28px, calc(env(safe-area-inset-top) + 14px)) 20px 10px;
 }
 
 .home-header h1 {
@@ -379,7 +379,7 @@ onBeforeUnmount(() => {
 .create-recipe {
   position: fixed;
   right: 20px;
-  bottom: max(20px, env(safe-area-inset-bottom));
+  bottom: max(24px, calc(env(safe-area-inset-bottom) + 14px));
   min-width: 124px;
   box-shadow: 0 2px 10px rgba(44, 51, 56, 0.08);
 }

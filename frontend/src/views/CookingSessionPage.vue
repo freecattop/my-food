@@ -214,7 +214,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.cooking-page { padding-bottom: 138px; }
+.cooking-page { padding-bottom: 156px; }
 .finish-link { border: 0; background: transparent; color: #9a714c; font-size: 14px; }
 .cooking-section { margin: 16px 20px; }
 .cooking-section h2 { margin: 0 0 10px; color: var(--text-primary); font-size: 18px; }
@@ -234,10 +234,9 @@ onBeforeUnmount(() => {
 .step-body p { margin: 4px 0 11px; color: var(--text-primary); line-height: 1.65; white-space: pre-wrap; }
 .step-body img { display: block; width: 100%; max-height: 230px; margin: 0 0 10px; border-radius: 10px; object-fit: cover; }
 .start-timer { padding: 7px 10px; border: 0; border-radius: 15px; background: var(--wood-soft); color: #9a714c; font-size: 13px; }
-.timer-control { position: fixed; right: 0; bottom: 0; left: 0; z-index: 3; padding: 12px 20px 0; border-top: 1px solid var(--hairline-border); background: var(--card-background); text-align: center; }
+.timer-control { position: fixed; right: 0; bottom: 0; left: 0; z-index: 3; padding: 14px 20px max(20px, calc(env(safe-area-inset-bottom) + 12px)); border-top: 1px solid var(--hairline-border); background: var(--card-background); text-align: center; }
 .timer-label { display: block; overflow: hidden; color: var(--text-secondary); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
 .timer-control strong { display: block; margin: 4px 0 10px; color: var(--text-primary); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 34px; letter-spacing: 1px; }
-.timer-control.completed { padding-bottom: 0; }
 .timer-control .timer-complete { padding: 4px 0 12px; color: #9a714c; font-family: inherit; font-size: 17px; }
 .timer-control > div { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .timer-control :deep(.van-button) { height: 44px; border-radius: 22px; }

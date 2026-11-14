@@ -9,7 +9,8 @@ const mockState = {
   steps: [],
   selectedPlanId: 0,
   cookingSession: null,
-  activeTimer: null
+  activeTimer: null,
+  pendingImportPreview: null
 }
 
 function nextId() {
@@ -213,6 +214,107 @@ function pickMockImage() {
   })
 }
 
+function pickMockImportFile() {
+  return new Promise((resolve) => {
+    const input = document.createElement('input')
+    input.type = 'file'
+    input.accept = '.myrecipe,application/zip,application/octet-stream'
+    input.style.display = 'none'
+    const finish = (result) => {
+      input.remove()
+      resolve(result)
+    }
+    input.addEventListener('change', () => {
+      const file = input.files?.[0]
+      if (!file) {
+        finish({ cancelled: true })
+        return
+      }
+      const name = file.name.toLowerCase()
+      mockState.pendingImportPreview = createMockImportPreview(name.includes('backup') ? 'backup' : name.includes('plan') ? 'plan' : 'recipe')
+      finish({ cancelled: false })
+    })
+    input.addEventListener('cancel', () => finish({ cancelled: true }), { once: true })
+    document.body.appendChild(input)
+    input.click()
+  })
+}
+
+function createMockImportPreview(type = 'recipe') {
+  mockBootstrap()
+  const plan = mockState.plans.find((item) => item.id === mockState.selectedPlanId)
+  const source = mockState.recipes.find((item) => item.planId === plan.id)
+  const recipe = source
+    ? clone(source)
+    : { title: '导入示例菜谱', categoryId: mockState.categories.find((item) => item.planId === plan.id && item.system)?.id, cookTime: null, difficulty: 3, notes: '', coverImage: null }
+  return {
+    previewToken: `mock-import-${nextId()}`,
+    type,
+    formatVersion: 1,
+    exportedAt: Date.now(),
+    stats: {
+      planCount: type === 'recipe' ? 0 : 1,
+      categoryCount: type === 'recipe' ? 0 : mockState.categories.filter((item) => item.planId === plan.id).length,
+      recipeCount: 1,
+      imageCount: 0
+    },
+    recipeTitles: [recipe.title],
+    mockRecipe: recipe,
+    mockPlanName: plan.name
+  }
+}
+
+function mockQrDataUrl(title) {
+  const safeTitle = String(title || '蓝味食笺').replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[character]))
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="720" height="720" viewBox="0 0 720 720"><rect width="720" height="720" fill="#fff"/><rect x="46" y="46" width="628" height="628" fill="none" stroke="#2c3338" stroke-width="18"/><text x="360" y="335" text-anchor="middle" font-size="42" fill="#2c3338">蓝味食笺</text><text x="360" y="392" text-anchor="middle" font-size="24" fill="#6b8e9b">浏览器调试二维码</text><text x="360" y="446" text-anchor="middle" font-size="22" fill="#2c3338">${safeTitle}</text></svg>`
+  return `data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(svg)))}`
+}
+
+function createMockQrPreview() {
+  mockBootstrap()
+  mockState.pendingImportPreview = createMockImportPreview('recipe')
+  return clone(mockState.pendingImportPreview)
+}
+
+function importMockPreview(payload) {
+  const preview = mockState.pendingImportPreview
+  if (!preview || preview.previewToken !== payload.previewToken) throw new Error('导入预览已失效，请重新选择文件')
+  if (mockState.cookingSession) throw new Error('正在制作菜谱中，请先结束制作后再导入')
+  const source = preview.mockRecipe
+  const ingredients = source.id ? mockState.ingredients.filter((item) => item.recipeId === source.id) : []
+  const steps = source.id ? mockState.steps.filter((item) => item.recipeId === source.id) : [{ description: '按喜好完成烹饪', stepImage: null, timerSeconds: 0 }]
+  const payloadRecipe = (planId) => ({
+    id: 0,
+    planId,
+    categoryId: 0,
+    title: source.title,
+    coverImage: null,
+    cookTime: source.cookTime,
+    difficulty: source.difficulty || 3,
+    notes: source.notes || '',
+    ingredients: ingredients.map((item) => ({ name: item.name, amount: item.amount })),
+    steps: steps.map((item) => ({ description: item.description, stepImage: null, timerSeconds: item.timerSeconds || 0 }))
+  })
+  let planId = Number(payload.targetPlanId || 0)
+  if (preview.type === 'recipe') {
+    getMockPlan(planId)
+  } else {
+    let planName = preview.mockPlanName || '导入方案'
+    if (mockState.plans.some((item) => item.name === planName)) planName = `${planName}（导入）`
+    let index = 2
+    while (mockState.plans.some((item) => item.name === planName)) planName = `${preview.mockPlanName || '导入方案'}（导入${index++}）`
+    const now = Date.now()
+    const plan = { id: nextId(), name: planName, lastOpenedAt: now, createdAt: now, updatedAt: now }
+    mockState.plans.push(plan)
+    createDefaultCategories(plan.id)
+    planId = plan.id
+    mockState.selectedPlanId = planId
+  }
+  const detail = saveMockRecipe(payloadRecipe(planId))
+  mockState.pendingImportPreview = null
+  return { planId, recipeId: detail.recipe.id, importedPlanCount: preview.type === 'recipe' ? 0 : 1, importedRecipeCount: 1 }
+}
+
 function callMock(method, payload) {
   const now = Date.now()
   if (method === 'getBootstrapState') return mockBootstrap()
@@ -336,6 +438,35 @@ function callMock(method, payload) {
     }).sort((left, right) => right.updatedAt - left.updatedAt))
   }
   if (method === 'pickAndCompressImage') return pickMockImage()
+  if (method === 'exportRecipe' || method === 'exportPlan' || method === 'exportAllBackup') {
+    return { fileName: `blue-flavor-${Date.now()}.myrecipe`, stats: { planCount: 1, categoryCount: 0, recipeCount: 1, imageCount: 0 } }
+  }
+  if (method === 'generateRecipeQrCode') {
+    const detail = recipeDetail(payload.recipeId)
+    const qrText = JSON.stringify({
+      v: 1,
+      t: detail.recipe.title,
+      c: mockState.categories.find((item) => item.id === detail.recipe.categoryId)?.name || '未分类',
+      u: detail.recipe.cookTime,
+      d: detail.recipe.difficulty,
+      n: detail.recipe.notes,
+      i: detail.ingredients.map((item) => [item.name, item.amount]),
+      s: detail.steps.map((item) => [item.description, item.timerSeconds])
+    })
+    if (new TextEncoder().encode(qrText).length > 1800) throw new Error('当前菜谱文字内容较多，超出单张二维码容量，请使用 .myrecipe 文件分享')
+    return { title: detail.recipe.title, dataUrl: mockQrDataUrl(detail.recipe.title) }
+  }
+  if (method === 'scanRecipeQrCode') return createMockQrPreview()
+  if (method === 'pickImportFile') return pickMockImportFile()
+  if (method === 'prepareImportFromPendingUri') {
+    if (!mockState.pendingImportPreview) mockState.pendingImportPreview = createMockImportPreview()
+    return clone(mockState.pendingImportPreview)
+  }
+  if (method === 'commitImport') return importMockPreview(payload)
+  if (method === 'discardImportPreview') {
+    mockState.pendingImportPreview = null
+    return true
+  }
   if (method === 'getCookingState') return mockCookingState()
   if (method === 'startCooking') {
     const recipe = getMockRecipe(payload.recipeId)

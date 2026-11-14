@@ -10,6 +10,7 @@ const state = reactive({
   activeTimer: null,
   timerRemainingMillis: 0,
   timerPermissions: null,
+  importPreview: null,
   loading: false,
   initialized: false
 })
@@ -94,6 +95,31 @@ export function useAppStore() {
     resumeTimer: () => mutateCooking('resumeTimer'),
     cancelTimer: () => mutateCooking('cancelTimer'),
     setKeepScreenOn: (enabled) => callNative('setKeepScreenOn', { enabled }),
-    requestTimerPermissions: () => callNative('requestTimerPermissions')
+    requestTimerPermissions: () => callNative('requestTimerPermissions'),
+    exportRecipe: (recipeId) => callNative('exportRecipe', { recipeId }),
+    generateRecipeQrCode: (recipeId) => callNative('generateRecipeQrCode', { recipeId }),
+    exportPlan: (planId) => callNative('exportPlan', { planId }),
+    exportAllBackup: () => callNative('exportAllBackup'),
+    pickImportFile: () => callNative('pickImportFile'),
+    async scanRecipeQrCode() {
+      const preview = await callNative('scanRecipeQrCode')
+      state.importPreview = preview
+      return preview
+    },
+    async prepareImportFromPendingUri() {
+      const preview = await callNative('prepareImportFromPendingUri')
+      state.importPreview = preview
+      return preview
+    },
+    async commitImport(previewToken, targetPlanId) {
+      const result = await callNative('commitImport', { previewToken, targetPlanId })
+      state.importPreview = null
+      await refresh()
+      return result
+    },
+    async discardImportPreview(previewToken) {
+      if (previewToken) await callNative('discardImportPreview', { previewToken })
+      state.importPreview = null
+    }
   }
 }

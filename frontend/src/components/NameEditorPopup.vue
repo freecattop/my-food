@@ -43,7 +43,7 @@ function submit() {
 
 <style scoped>
 .name-editor {
-  padding: 20px 20px 0;
+  padding: 20px;
 }
 
 h2 {

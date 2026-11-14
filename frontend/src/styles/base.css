@@ -1,7 +1,10 @@
 :root {
   --van-primary-color: #6b8e9b;
+  --van-button-primary-color: #ffffff;
   --van-button-primary-background: #6b8e9b;
   --van-button-primary-border-color: #6b8e9b;
+  --van-button-plain-background: #ffffff;
+  --van-danger-color: #c85a53;
   --van-background: #faf8f5;
   --van-background-2: #ffffff;
   --van-border-color: #e8e4dc;
@@ -32,14 +35,9 @@ body {
   background: var(--page-background);
 }
 
-button,
 input,
 textarea {
   font: inherit;
-}
-
-button {
-  -webkit-tap-highlight-color: transparent;
 }
 
 .app-shell {
@@ -53,7 +51,7 @@ button {
 
 .page {
   min-height: 100vh;
-  padding-bottom: 32px;
+  padding: 8px 0 32px;
   background: var(--page-background);
 }
 
@@ -99,13 +97,18 @@ button {
 }
 
 .safe-area-bottom {
-  padding-bottom: max(16px, env(safe-area-inset-bottom));
+  padding-bottom: max(20px, calc(env(safe-area-inset-bottom) + 12px)) !important;
 }
 
 .van-nav-bar {
   --van-nav-bar-background: var(--page-background);
   --van-nav-bar-title-text-color: var(--text-primary);
   --van-nav-bar-text-color: var(--brand-color);
+  min-height: 56px;
+  padding-top: max(14px, env(safe-area-inset-top));
+  position: relative;
+  z-index: 20;
+  background: var(--page-background);
 }
 
 .van-cell-group,

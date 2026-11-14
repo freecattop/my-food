@@ -13,6 +13,7 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
 
 import androidx.annotation.Nullable;
 import androidx.activity.OnBackPressedCallback;
@@ -20,7 +21,9 @@ import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.PickVisualMediaRequest;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
 import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.webkit.WebViewAssetLoader;
@@ -36,12 +39,22 @@ import java.io.File;
 public class MainActivity extends AppCompatActivity {
     public static final String EXTRA_OPEN_COOKING = "openCooking";
     private static final String PENDING_IMAGE_CALLBACK_ID = "pendingImageCallbackId";
+    private static final String PENDING_IMPORT_CALLBACK_ID = "pendingImportCallbackId";
+    private static final String PENDING_IMPORT_URI = "pendingImportUri";
+    private static final String PENDING_QR_CALLBACK_ID = "pendingQrCallbackId";
     private WebView webView;
     private AndroidBridge androidBridge;
     private ActivityResultLauncher<PickVisualMediaRequest> imagePickerLauncher;
     private ActivityResultLauncher<String> notificationPermissionLauncher;
+    private ActivityResultLauncher<String[]> importFilePickerLauncher;
+    private ActivityResultLauncher<String> cameraPermissionLauncher;
+    private ActivityResultLauncher<Intent> qrScanLauncher;
     private String pendingImageCallbackId;
+    private String pendingImportCallbackId;
+    private Uri pendingImportUri;
+    private String pendingQrCallbackId;
     private boolean pendingOpenCooking;
+    private boolean pendingOpenImport;
     private boolean keepScreenOnRequested;
 
     @Override
@@ -57,18 +70,47 @@ public class MainActivity extends AppCompatActivity {
                         new RecipeTimerManager(this).openNotificationSettings();
                     }
                 });
+        importFilePickerLauncher = registerForActivityResult(
+                new ActivityResultContracts.OpenDocument(),
+                this::onImportFileSelected);
+        cameraPermissionLauncher = registerForActivityResult(
+                new ActivityResultContracts.RequestPermission(),
+                this::onCameraPermissionResult);
+        qrScanLauncher = registerForActivityResult(
+                new ActivityResultContracts.StartActivityForResult(),
+                this::onQrScanResult);
         pendingImageCallbackId = savedInstanceState == null
                 ? null
                 : savedInstanceState.getString(PENDING_IMAGE_CALLBACK_ID);
+        pendingImportCallbackId = savedInstanceState == null
+                ? null
+                : savedInstanceState.getString(PENDING_IMPORT_CALLBACK_ID);
+        pendingQrCallbackId = savedInstanceState == null
+                ? null
+                : savedInstanceState.getString(PENDING_QR_CALLBACK_ID);
+        String restoredImportUri = savedInstanceState == null
+                ? null
+                : savedInstanceState.getString(PENDING_IMPORT_URI);
+        if (restoredImportUri != null) {
+            pendingImportUri = Uri.parse(restoredImportUri);
+            pendingOpenImport = true;
+        }
         pendingOpenCooking = getIntent().getBooleanExtra(EXTRA_OPEN_COOKING, false);
+        receiveExternalImport(getIntent());
+        WindowCompat.setDecorFitsSystemWindows(getWindow(), true);
         webView = new WebView(this);
-        setContentView(webView);
-        ViewCompat.setOnApplyWindowInsetsListener(webView, (view, windowInsets) -> {
-            androidx.core.graphics.Insets systemBars = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars());
-            view.setPadding(systemBars.left, systemBars.top, systemBars.right, systemBars.bottom);
+        FrameLayout root = new FrameLayout(this);
+        root.addView(webView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+        setContentView(root);
+        ViewCompat.setOnApplyWindowInsetsListener(root, (view, windowInsets) -> {
+            androidx.core.graphics.Insets insets = windowInsets.getInsets(
+                    WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+            view.setPadding(insets.left, insets.top, insets.right, insets.bottom);
             return windowInsets;
         });
-        ViewCompat.requestApplyInsets(webView);
+        ViewCompat.requestApplyInsets(root);
         configureWebView();
         new Thread(() -> new RecipeTimerManager(this).restoreOnAppStart()).start();
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
@@ -103,6 +145,7 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 openCookingPageIfNeeded();
+                openImportPageIfNeeded();
             }
         });
         RecipeRepository recipeRepository = new RecipeRepository(this);
@@ -124,7 +167,23 @@ public class MainActivity extends AppCompatActivity {
                     public void requestTimerPermissions() {
                         MainActivity.this.requestTimerPermissions();
                     }
+
+                    @Override
+                    public void sharePackage(File file) {
+                        MainActivity.this.sharePackage(file);
+                    }
+
+                    @Override
+                    public void pickImportFile(String callbackId) {
+                        MainActivity.this.pickImportFile(callbackId);
+                    }
+
+                    @Override
+                    public void scanRecipeQrCode(String callbackId) {
+                        MainActivity.this.scanRecipeQrCode(callbackId);
+                    }
                 });
+        androidBridge.setPendingImportUri(pendingImportUri);
         webView.addJavascriptInterface(androidBridge, "AndroidBridge");
         webView.loadUrl("https://appassets.androidplatform.net/assets/web/index.html");
     }
@@ -151,10 +210,91 @@ public class MainActivity extends AppCompatActivity {
         androidBridge.completeImageSelection(callbackId, uri, null);
     }
 
+    private void pickImportFile(String callbackId) {
+        runOnUiThread(() -> {
+            if (pendingImportCallbackId != null) {
+                androidBridge.completeImportSelection(callbackId, null);
+                return;
+            }
+            pendingImportCallbackId = callbackId;
+            importFilePickerLauncher.launch(new String[]{
+                    "application/octet-stream", "application/zip", "application/x-myrecipe", "*/*"
+            });
+        });
+    }
+
+    private void onImportFileSelected(@Nullable Uri uri) {
+        String callbackId = pendingImportCallbackId;
+        pendingImportCallbackId = null;
+        if (uri != null) {
+            pendingImportUri = uri;
+            pendingOpenImport = true;
+        }
+        if (androidBridge != null) {
+            androidBridge.setPendingImportUri(uri);
+            if (callbackId != null) {
+                androidBridge.completeImportSelection(callbackId, uri);
+            }
+        }
+        openImportPageIfNeeded();
+    }
+
+    private void scanRecipeQrCode(String callbackId) {
+        runOnUiThread(() -> {
+            if (pendingQrCallbackId != null) {
+                androidBridge.completeQrScan(callbackId, null, "已有扫码请求");
+                return;
+            }
+            pendingQrCallbackId = callbackId;
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
+                    == PackageManager.PERMISSION_GRANTED) {
+                launchQrScanner();
+            } else {
+                cameraPermissionLauncher.launch(Manifest.permission.CAMERA);
+            }
+        });
+    }
+
+    private void onCameraPermissionResult(boolean granted) {
+        if (pendingQrCallbackId == null) {
+            return;
+        }
+        if (granted) {
+            launchQrScanner();
+            return;
+        }
+        String callbackId = pendingQrCallbackId;
+        pendingQrCallbackId = null;
+        if (androidBridge != null) {
+            androidBridge.completeQrScan(callbackId, null, "需要相机权限后才能扫描二维码");
+        }
+    }
+
+    private void launchQrScanner() {
+        qrScanLauncher.launch(new Intent(this, QrScanActivity.class));
+    }
+
+    private void onQrScanResult(androidx.activity.result.ActivityResult result) {
+        String callbackId = pendingQrCallbackId;
+        pendingQrCallbackId = null;
+        if (callbackId == null || androidBridge == null) {
+            return;
+        }
+        if (result.getResultCode() != RESULT_OK || result.getData() == null) {
+            androidBridge.completeQrScan(callbackId, null, "已取消扫码");
+            return;
+        }
+        androidBridge.completeQrScan(callbackId,
+                result.getData().getStringExtra(QrScanActivity.EXTRA_QR_TEXT), null);
+    }
+
     @Override
     protected void onSaveInstanceState(Bundle outState) {
         super.onSaveInstanceState(outState);
         outState.putString(PENDING_IMAGE_CALLBACK_ID, pendingImageCallbackId);
+        outState.putString(PENDING_IMPORT_CALLBACK_ID, pendingImportCallbackId);
+        outState.putString(PENDING_QR_CALLBACK_ID, pendingQrCallbackId);
+        outState.putString(PENDING_IMPORT_URI, pendingImportUri == null ? null : pendingImportUri.toString());
     }
 
     public void setKeepScreenOn(boolean enable) {
@@ -208,6 +348,36 @@ public class MainActivity extends AppCompatActivity {
         webView.evaluateJavascript("window.location.hash='#/cooking';", null);
     }
 
+    private void openImportPageIfNeeded() {
+        if (!pendingOpenImport || webView == null) {
+            return;
+        }
+        pendingOpenImport = false;
+        webView.evaluateJavascript("window.location.hash='#/import-preview';", null);
+    }
+
+    private void receiveExternalImport(Intent intent) {
+        if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction()) || intent.getData() == null) {
+            return;
+        }
+        Uri uri = intent.getData();
+        if ("content".equals(uri.getScheme()) || "file".equals(uri.getScheme())) {
+            pendingImportUri = uri;
+            pendingOpenImport = true;
+        }
+    }
+
+    private void sharePackage(File file) {
+        runOnUiThread(() -> {
+            Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", file);
+            Intent intent = new Intent(Intent.ACTION_SEND);
+            intent.setType("application/octet-stream");
+            intent.putExtra(Intent.EXTRA_STREAM, uri);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(Intent.createChooser(intent, "分享菜谱包"));
+        });
+    }
+
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
@@ -216,6 +386,11 @@ public class MainActivity extends AppCompatActivity {
             pendingOpenCooking = true;
             openCookingPageIfNeeded();
         }
+        receiveExternalImport(intent);
+        if (androidBridge != null) {
+            androidBridge.setPendingImportUri(pendingImportUri);
+        }
+        openImportPageIfNeeded();
     }
 
     @Override

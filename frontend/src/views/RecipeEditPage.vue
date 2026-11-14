@@ -375,7 +375,7 @@ onMounted(load)
 
 <style scoped>
 .recipe-edit-page {
-  padding-bottom: 96px;
+  padding-bottom: 112px;
 }
 
 .save-button {
@@ -540,7 +540,7 @@ onMounted(load)
   bottom: 0;
   left: 0;
   z-index: 3;
-  padding: 12px 20px 0;
+  padding: 14px 20px max(20px, calc(env(safe-area-inset-bottom) + 12px));
   border-top: 1px solid var(--hairline-border);
   background: var(--card-background);
 }

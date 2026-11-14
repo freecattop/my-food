@@ -8,12 +8,16 @@ import com.freecat.myrecipe.data.PlanRepository;
 import com.freecat.myrecipe.data.CookingRepository;
 import com.freecat.myrecipe.data.RecipeRepository;
 import com.freecat.myrecipe.timer.RecipeTimerManager;
+import com.freecat.myrecipe.transfer.RecipePackageExporter;
+import com.freecat.myrecipe.transfer.RecipePackageImporter;
+import com.freecat.myrecipe.transfer.RecipeQrCodec;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.io.File;
 
 public class AndroidBridge {
     private final WebView webView;
@@ -23,6 +27,10 @@ public class AndroidBridge {
     private final RecipeTimerManager timerManager;
     private final ImagePicker imagePicker;
     private final UiActions uiActions;
+    private final RecipePackageExporter packageExporter;
+    private final RecipePackageImporter packageImporter;
+    private final RecipeQrCodec qrCodec;
+    private Uri pendingImportUri;
     private final Gson gson;
     private final ExecutorService executor;
 
@@ -36,6 +44,9 @@ public class AndroidBridge {
         this.timerManager = timerManager;
         this.imagePicker = imagePicker;
         this.uiActions = uiActions;
+        this.packageExporter = new RecipePackageExporter(webView.getContext());
+        this.packageImporter = new RecipePackageImporter(webView.getContext());
+        this.qrCodec = new RecipeQrCodec();
         this.gson = new Gson();
         this.executor = Executors.newSingleThreadExecutor();
     }
@@ -219,6 +230,143 @@ public class AndroidBridge {
     @JavascriptInterface
     public void pickAndCompressImage(String ignoredRequestJson, String callbackId) {
         imagePicker.pick(callbackId);
+    }
+
+    @JavascriptInterface
+    public void exportRecipe(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() throws Exception {
+                RecipePackageExporter.ExportResult result = packageExporter.exportRecipe(requiredLong(requestJson, "recipeId"));
+                uiActions.sharePackage(result.file);
+                return new ExportResponse(result);
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void exportPlan(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() throws Exception {
+                RecipePackageExporter.ExportResult result = packageExporter.exportPlan(requiredLong(requestJson, "planId"), false);
+                uiActions.sharePackage(result.file);
+                return new ExportResponse(result);
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void exportAllBackup(String ignoredRequestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() throws Exception {
+                RecipePackageExporter.ExportResult result = packageExporter.exportAllBackup();
+                uiActions.sharePackage(result.file);
+                return new ExportResponse(result);
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void generateRecipeQrCode(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() throws Exception {
+                RecipePackageExporter.ExportRecipe recipe = packageExporter.getRecipeForQr(
+                        requiredLong(requestJson, "recipeId"));
+                String content = qrCodec.encode(recipe);
+                QrCodeResult result = new QrCodeResult();
+                result.title = recipe.title;
+                result.dataUrl = qrCodec.generatePngDataUrl(content);
+                return result;
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void scanRecipeQrCode(String ignoredRequestJson, String callbackId) {
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                if (cookingRepository.getCookingState().session != null) {
+                    deliver(callbackId, false, "正在制作菜谱中，请先结束制作后再导入");
+                    return;
+                }
+                uiActions.scanRecipeQrCode(callbackId);
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void pickImportFile(String ignoredRequestJson, String callbackId) {
+        uiActions.pickImportFile(callbackId);
+    }
+
+    @JavascriptInterface
+    public void prepareImportFromPendingUri(String ignoredRequestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() throws Exception {
+                Uri uri = pendingImportUri;
+                if (uri == null) {
+                    throw new IllegalArgumentException("未选择导入文件");
+                }
+                return packageImporter.prepareImport(uri);
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void commitImport(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() throws Exception {
+                ImportRequest request = parseRequest(requestJson, ImportRequest.class, "导入请求无效");
+                return packageImporter.commitImport(request.previewToken, request.targetPlanId);
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void discardImportPreview(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                packageImporter.discardImportPreview(requiredString(requestJson, "previewToken"));
+                return true;
+            }
+        });
+    }
+
+    public void setPendingImportUri(Uri uri) {
+        pendingImportUri = uri;
+    }
+
+    public void completeImportSelection(String callbackId, Uri uri) {
+        pendingImportUri = uri;
+        if (uri == null) {
+            deliver(callbackId, true, ImagePickResult.cancelled());
+        } else {
+            deliver(callbackId, true, true);
+        }
+    }
+
+    public void completeQrScan(final String callbackId, final String qrText, final String failureMessage) {
+        if (failureMessage != null) {
+            deliver(callbackId, false, failureMessage);
+            return;
+        }
+        if (qrText == null || qrText.length() == 0) {
+            deliver(callbackId, false, "未识别到菜谱二维码");
+            return;
+        }
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() throws Exception {
+                return packageImporter.prepareQrImport(qrCodec.decode(qrText));
+            }
+        });
     }
 
     @JavascriptInterface
@@ -437,11 +585,32 @@ public class AndroidBridge {
         void setKeepScreenOn(boolean enable);
 
         void requestTimerPermissions();
+
+        void sharePackage(File file);
+
+        void pickImportFile(String callbackId);
+
+        void scanRecipeQrCode(String callbackId);
     }
 
     public static class CookingProgressRequest {
         public java.util.List<Long> checkedIngredientIds;
         public java.util.List<Long> completedStepIds;
+    }
+
+    public static class ImportRequest {
+        public String previewToken;
+        public long targetPlanId;
+    }
+
+    public static class ExportResponse {
+        public String fileName;
+        public RecipePackageExporter.PackageStats stats;
+
+        ExportResponse(RecipePackageExporter.ExportResult result) {
+            fileName = result.fileName;
+            stats = result.stats;
+        }
     }
 
     public static class ImagePickResult {
@@ -452,5 +621,10 @@ public class AndroidBridge {
             result.cancelled = true;
             return result;
         }
+    }
+
+    public static class QrCodeResult {
+        public String title;
+        public String dataUrl;
     }
 }

@@ -149,7 +149,7 @@ async function deletePlan(plan) {
 }
 
 .page-actions {
-  margin: 22px 20px 0;
+  margin: 24px 20px 28px;
 }
 
 .page-actions :deep(.van-button) {

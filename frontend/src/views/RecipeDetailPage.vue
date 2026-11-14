@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
-import { showConfirmDialog, showFailToast, showSuccessToast } from 'vant'
+import { showConfirmDialog, showDialog, showFailToast, showSuccessToast } from 'vant'
 import { useRoute, useRouter } from 'vue-router'
 import { imageUrl } from '../utils/bridge'
 import { useAppStore } from '../stores/app'
@@ -10,6 +10,10 @@ const router = useRouter()
 const store = useAppStore()
 const loading = ref(true)
 const deleting = ref(false)
+const shareSheetVisible = ref(false)
+const qrVisible = ref(false)
+const qrLoading = ref(false)
+const qrResult = ref(null)
 const detail = ref(null)
 const difficultyLabels = ['简单', '较易', '普通', '较难', '困难']
 
@@ -93,6 +97,40 @@ async function startCooking() {
   }
 }
 
+function shareRecipe() {
+  shareSheetVisible.value = true
+}
+
+async function exportRecipePackage() {
+  if (!recipe.value) return
+  shareSheetVisible.value = false
+  try {
+    await store.exportRecipe(recipe.value.id)
+    showSuccessToast('已打开系统分享面板')
+  } catch (error) {
+    showFailToast(error.message || '分享失败')
+  }
+}
+
+async function generateRecipeQrCode() {
+  qrResult.value = null
+  if (!recipe.value || qrLoading.value) return
+  shareSheetVisible.value = false
+  qrLoading.value = true
+  try {
+    qrResult.value = await store.generateRecipeQrCode(recipe.value.id)
+    qrVisible.value = true
+  } catch (error) {
+    await showDialog({
+      title: '无法生成二维码',
+      message: error.message || '二维码生成失败，请使用 .myrecipe 文件分享。',
+      confirmButtonText: '知道了'
+    })
+  } finally {
+    qrLoading.value = false
+  }
+}
+
 onMounted(load)
 </script>
 
@@ -148,16 +186,30 @@ onMounted(load)
     <footer v-if="recipe" class="recipe-actions safe-area-bottom">
       <van-button block type="primary" @click="startCooking">{{ isCookingThisRecipe ? '继续制作' : '开始制作' }}</van-button>
       <div class="secondary-actions">
+        <van-button plain type="primary" @click="shareRecipe">分享</van-button>
         <van-button plain type="primary" :disabled="isCookingThisRecipe" @click="router.push(`/recipe/${recipe.id}/edit`)">编辑</van-button>
         <van-button plain type="danger" :loading="deleting" :disabled="isCookingThisRecipe" @click="deleteRecipe">删除</van-button>
       </div>
     </footer>
+    <van-action-sheet v-model:show="shareSheetVisible" title="分享菜谱" cancel-text="取消">
+      <section class="share-options">
+        <van-button block type="primary" @click="exportRecipePackage">导出 .myrecipe 文件分享</van-button>
+        <van-button block plain type="primary" :loading="qrLoading" @click="generateRecipeQrCode">生成纯文本二维码</van-button>
+      </section>
+    </van-action-sheet>
+    <van-popup v-model:show="qrVisible" round>
+      <section class="qr-card">
+        <h2>{{ qrResult?.title || recipe.title }}</h2>
+        <img v-if="qrResult?.dataUrl" :src="qrResult.dataUrl" alt="菜谱二维码">
+        <p>不含图片，扫一扫即可导入</p>
+      </section>
+    </van-popup>
   </section>
 </template>
 
 <style scoped>
 .recipe-detail-page {
-  padding-bottom: 148px;
+  padding-bottom: 168px;
 }
 
 .hero-media {
@@ -315,14 +367,14 @@ onMounted(load)
   bottom: 0;
   left: 0;
   z-index: 2;
-  padding: 12px 20px 0;
+  padding: 14px 20px max(20px, calc(env(safe-area-inset-bottom) + 12px));
   border-top: 1px solid var(--hairline-border);
   background: var(--card-background);
 }
 
 .secondary-actions {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, 1fr);
   gap: 10px;
   margin-top: 10px;
 }
@@ -333,7 +385,40 @@ onMounted(load)
 }
 
 .recipe-actions :deep(.van-button--primary) {
+  color: #ffffff;
   background: var(--brand-color);
   border-color: var(--brand-color);
 }
+
+.recipe-actions :deep(.van-button--primary .van-button__text) {
+  color: #ffffff;
+}
+
+.recipe-actions :deep(.van-button--plain) {
+  background: #ffffff;
+}
+
+.recipe-actions :deep(.van-button--primary.van-button--plain) {
+  color: var(--brand-color);
+  border-color: var(--brand-color);
+}
+
+.recipe-actions :deep(.van-button--danger.van-button--plain) {
+  color: #c85a53;
+  border-color: #c85a53;
+}
+
+.recipe-actions :deep(.van-button__text) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: inherit;
+}
+
+.share-options { padding: 12px 20px max(20px, env(safe-area-inset-bottom)); }
+.share-options :deep(.van-button) { margin-top: 10px; min-height: 42px; border-radius: 21px; }
+.qr-card { width: min(78vw, 340px); padding: 24px 20px max(24px, env(safe-area-inset-bottom)); text-align: center; }
+.qr-card h2 { margin: 0 0 16px; color: var(--text-primary); font-size: 18px; }
+.qr-card img { display: block; width: 100%; aspect-ratio: 1; border: 1px solid var(--hairline-border); border-radius: 10px; object-fit: contain; }
+.qr-card p { margin: 14px 0 0; color: var(--text-secondary); font-size: 14px; }
 </style>

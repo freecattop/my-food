@@ -10,12 +10,16 @@ import com.freecat.myrecipe.data.PlanRepository;
 import com.freecat.myrecipe.data.CookingRepository;
 import com.freecat.myrecipe.data.RecipeRepository;
 import com.freecat.myrecipe.timer.RecipeTimerManager;
+import com.freecat.myrecipe.transfer.RecipePackageExporter;
+import com.freecat.myrecipe.transfer.RecipePackageImporter;
+import com.freecat.myrecipe.transfer.RecipeQrCodec;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.io.File;
 
 public class AndroidBridge {
     private final WebView webView;
@@ -25,6 +29,10 @@ public class AndroidBridge {
     private final RecipeTimerManager timerManager;
     private final ImagePicker imagePicker;
     private final UiActions uiActions;
+    private final RecipePackageExporter packageExporter;
+    private final RecipePackageImporter packageImporter;
+    private final RecipeQrCodec qrCodec;
+    private Uri pendingImportUri;
     private final Gson gson;
     private final ExecutorService executor;
 
@@ -38,6 +46,9 @@ public class AndroidBridge {
         this.timerManager = timerManager;
         this.imagePicker = imagePicker;
         this.uiActions = uiActions;
+        this.packageExporter = new RecipePackageExporter(webView.getContext());
+        this.packageImporter = new RecipePackageImporter(webView.getContext());
+        this.qrCodec = new RecipeQrCodec();
         this.gson = new Gson();
         this.executor = Executors.newSingleThreadExecutor();
     }
@@ -221,6 +232,143 @@ public class AndroidBridge {
     @JavascriptInterface
     public void pickAndCompressImage(String ignoredRequestJson, String callbackId) {
         imagePicker.pick(callbackId);
+    }
+
+    @JavascriptInterface
+    public void exportRecipe(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() throws Exception {
+                RecipePackageExporter.ExportResult result = packageExporter.exportRecipe(requiredLong(requestJson, "recipeId"));
+                uiActions.sharePackage(result.file);
+                return new ExportResponse(result);
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void exportPlan(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() throws Exception {
+                RecipePackageExporter.ExportResult result = packageExporter.exportPlan(requiredLong(requestJson, "planId"), false);
+                uiActions.sharePackage(result.file);
+                return new ExportResponse(result);
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void exportAllBackup(String ignoredRequestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() throws Exception {
+                RecipePackageExporter.ExportResult result = packageExporter.exportAllBackup();
+                uiActions.sharePackage(result.file);
+                return new ExportResponse(result);
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void generateRecipeQrCode(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() throws Exception {
+                RecipePackageExporter.ExportRecipe recipe = packageExporter.getRecipeForQr(
+                        requiredLong(requestJson, "recipeId"));
+                String content = qrCodec.encode(recipe);
+                QrCodeResult result = new QrCodeResult();
+                result.title = recipe.title;
+                result.dataUrl = qrCodec.generatePngDataUrl(content);
+                return result;
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void scanRecipeQrCode(String ignoredRequestJson, String callbackId) {
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                if (cookingRepository.getCookingState().session != null) {
+                    deliver(callbackId, false, "正在制作菜谱中，请先结束制作后再导入");
+                    return;
+                }
+                uiActions.scanRecipeQrCode(callbackId);
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void pickImportFile(String ignoredRequestJson, String callbackId) {
+        uiActions.pickImportFile(callbackId);
+    }
+
+    @JavascriptInterface
+    public void prepareImportFromPendingUri(String ignoredRequestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() throws Exception {
+                Uri uri = pendingImportUri;
+                if (uri == null) {
+                    throw new IllegalArgumentException("未选择导入文件");
+                }
+                return packageImporter.prepareImport(uri);
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void commitImport(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() throws Exception {
+                ImportRequest request = parseRequest(requestJson, ImportRequest.class, "导入请求无效");
+                return packageImporter.commitImport(request.previewToken, request.targetPlanId);
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void discardImportPreview(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                packageImporter.discardImportPreview(requiredString(requestJson, "previewToken"));
+                return true;
+            }
+        });
+    }
+
+    public void setPendingImportUri(Uri uri) {
+        pendingImportUri = uri;
+    }
+
+    public void completeImportSelection(String callbackId, Uri uri) {
+        pendingImportUri = uri;
+        if (uri == null) {
+            deliver(callbackId, true, ImagePickResult.cancelled());
+        } else {
+            deliver(callbackId, true, true);
+        }
+    }
+
+    public void completeQrScan(final String callbackId, final String qrText, final String failureMessage) {
+        if (failureMessage != null) {
+            deliver(callbackId, false, failureMessage);
+            return;
+        }
+        if (qrText == null || qrText.length() == 0) {
+            deliver(callbackId, false, "未识别到菜谱二维码");
+            return;
+        }
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() throws Exception {
+                return packageImporter.prepareQrImport(qrCodec.decode(qrText));
+            }
+        });
     }
 
     @JavascriptInterface
@@ -439,11 +587,32 @@ public class AndroidBridge {
         void setKeepScreenOn(boolean enable);
 
         void requestTimerPermissions();
+
+        void sharePackage(File file);
+
+        void pickImportFile(String callbackId);
+
+        void scanRecipeQrCode(String callbackId);
     }
 
     public static class CookingProgressRequest {
         public java.util.List<Long> checkedIngredientIds;
         public java.util.List<Long> completedStepIds;
+    }
+
+    public static class ImportRequest {
+        public String previewToken;
+        public long targetPlanId;
+    }
+
+    public static class ExportResponse {
+        public String fileName;
+        public RecipePackageExporter.PackageStats stats;
+
+        ExportResponse(RecipePackageExporter.ExportResult result) {
+            fileName = result.fileName;
+            stats = result.stats;
+        }
     }
 
     public static class ImagePickResult {
@@ -454,6 +623,11 @@ public class AndroidBridge {
             result.cancelled = true;
             return result;
         }
+    }
+
+    public static class QrCodeResult {
+        public String title;
+        public String dataUrl;
     }
 }
 
@@ -2128,6 +2302,1100 @@ public class TimerNotificationHelper {
 }
 
 
+===== D:\work\codex_data\my\my-food\android\app\src\main\java\com\freecat\myrecipe\transfer\RecipePackageExporter.java =====
+package com.freecat.myrecipe.transfer;
+
+import android.content.Context;
+
+import com.freecat.myrecipe.db.AppDatabase;
+import com.freecat.myrecipe.db.entity.Category;
+import com.freecat.myrecipe.db.entity.Ingredient;
+import com.freecat.myrecipe.db.entity.Plan;
+import com.freecat.myrecipe.db.entity.Recipe;
+import com.freecat.myrecipe.db.entity.RecipeStep;
+import com.google.gson.Gson;
+
+import java.io.BufferedInputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
+
+public class RecipePackageExporter {
+    private static final long SHARE_CACHE_MAX_AGE_MILLIS = 24L * 60L * 60L * 1000L;
+    private final AppDatabase database;
+    private final File imagesDir;
+    private final File shareDir;
+    private final Gson gson = new Gson();
+
+    public RecipePackageExporter(Context context) {
+        Context appContext = context.getApplicationContext();
+        database = AppDatabase.getInstance(appContext);
+        imagesDir = new File(appContext.getFilesDir(), "images");
+        shareDir = new File(appContext.getCacheDir(), "share");
+    }
+
+    public ExportResult exportRecipe(long recipeId) throws IOException {
+        Recipe recipe = database.recipeDao().findById(recipeId);
+        if (recipe == null) {
+            throw new IllegalArgumentException("菜谱不存在");
+        }
+        PackageData data = new PackageData();
+        data.recipes.add(toExportRecipe(recipe));
+        return writePackage("recipe", data);
+    }
+
+    public ExportRecipe getRecipeForQr(long recipeId) {
+        Recipe recipe = database.recipeDao().findById(recipeId);
+        if (recipe == null) {
+            throw new IllegalArgumentException("菜谱不存在");
+        }
+        return toExportRecipe(recipe);
+    }
+
+    public ExportResult exportPlan(long planId, boolean backup) throws IOException {
+        Plan plan = database.planDao().findById(planId);
+        if (plan == null) {
+            throw new IllegalArgumentException("方案不存在");
+        }
+        PackageData data = new PackageData();
+        data.plans.add(toExportPlan(plan));
+        return writePackage(backup ? "backup" : "plan", data);
+    }
+
+    public ExportResult exportAllBackup() throws IOException {
+        PackageData data = new PackageData();
+        for (Plan plan : database.planDao().list()) {
+            data.plans.add(toExportPlan(plan));
+        }
+        return writePackage("backup", data);
+    }
+
+    private ExportPlan toExportPlan(Plan plan) {
+        ExportPlan exported = new ExportPlan();
+        exported.name = plan.name;
+        for (Category category : database.categoryDao().listByPlan(plan.id)) {
+            ExportCategory item = new ExportCategory();
+            item.name = category.name;
+            item.system = category.system;
+            item.sortOrder = category.sortOrder;
+            exported.categories.add(item);
+        }
+        for (Recipe recipe : database.recipeDao().listByPlan(plan.id)) {
+            exported.recipes.add(toExportRecipe(recipe));
+        }
+        return exported;
+    }
+
+    private ExportRecipe toExportRecipe(Recipe recipe) {
+        ExportRecipe exported = new ExportRecipe();
+        exported.title = recipe.title;
+        exported.coverImage = recipe.coverImage;
+        exported.cookTime = recipe.cookTime;
+        exported.difficulty = recipe.difficulty;
+        exported.notes = recipe.notes;
+        exported.updatedAt = recipe.updatedAt;
+        Category category = database.categoryDao().findById(recipe.categoryId);
+        exported.categoryName = category == null ? "未分类" : category.name;
+        for (Ingredient ingredient : database.ingredientDao().listByRecipe(recipe.id)) {
+            ExportIngredient item = new ExportIngredient();
+            item.name = ingredient.name;
+            item.amount = ingredient.amount;
+            item.sortOrder = ingredient.sortOrder;
+            exported.ingredients.add(item);
+        }
+        for (RecipeStep step : database.recipeStepDao().listByRecipe(recipe.id)) {
+            ExportStep item = new ExportStep();
+            item.stepNumber = step.stepNumber;
+            item.description = step.description;
+            item.stepImage = step.stepImage;
+            item.timerSeconds = step.timerSeconds;
+            exported.steps.add(item);
+        }
+        return exported;
+    }
+
+    private ExportResult writePackage(String type, PackageData data) throws IOException {
+        Set<String> imageNames = collectImageNames(data);
+        PackageManifest manifest = new PackageManifest();
+        manifest.type = type;
+        manifest.formatVersion = 1;
+        manifest.exportedAt = System.currentTimeMillis();
+        manifest.stats.planCount = "recipe".equals(type) ? 0 : data.plans.size();
+        manifest.stats.categoryCount = "recipe".equals(type) ? 1 : countCategories(data);
+        manifest.stats.recipeCount = "recipe".equals(type) ? data.recipes.size() : countRecipes(data);
+        manifest.stats.imageCount = imageNames.size();
+        if (!shareDir.exists() && !shareDir.mkdirs()) {
+            throw new IOException("无法创建分享目录");
+        }
+        cleanExpiredSharePackages();
+        File output = new File(shareDir, "blue-flavor-" + UUID.randomUUID() + ".myrecipe");
+        try (ZipOutputStream zip = new ZipOutputStream(new FileOutputStream(output))) {
+            writeText(zip, "manifest.json", gson.toJson(manifest));
+            writeText(zip, "data.json", gson.toJson(data));
+            for (String imageName : imageNames) {
+                File image = new File(imagesDir, imageName);
+                if (!image.isFile()) {
+                    throw new IOException("导出图片不存在：" + imageName);
+                }
+                zip.putNextEntry(new ZipEntry("images/" + imageName));
+                try (BufferedInputStream input = new BufferedInputStream(new FileInputStream(image))) {
+                    byte[] buffer = new byte[8192];
+                    int count;
+                    while ((count = input.read(buffer)) != -1) {
+                        zip.write(buffer, 0, count);
+                    }
+                }
+                zip.closeEntry();
+            }
+        } catch (IOException exception) {
+            output.delete();
+            throw exception;
+        }
+        ExportResult result = new ExportResult();
+        result.file = output;
+        result.fileName = output.getName();
+        result.stats = manifest.stats;
+        return result;
+    }
+
+    private void cleanExpiredSharePackages() {
+        File[] files = shareDir.listFiles();
+        if (files == null) {
+            return;
+        }
+        long expiredBefore = System.currentTimeMillis() - SHARE_CACHE_MAX_AGE_MILLIS;
+        for (File file : files) {
+            if (file.isFile() && file.getName().endsWith(".myrecipe")
+                    && file.lastModified() < expiredBefore) {
+                file.delete();
+            }
+        }
+    }
+
+    private Set<String> collectImageNames(PackageData data) {
+        Set<String> names = new HashSet<>();
+        for (ExportRecipe recipe : data.recipes) {
+            collectRecipeImages(recipe, names);
+        }
+        for (ExportPlan plan : data.plans) {
+            for (ExportRecipe recipe : plan.recipes) {
+                collectRecipeImages(recipe, names);
+            }
+        }
+        return names;
+    }
+
+    private void collectRecipeImages(ExportRecipe recipe, Set<String> names) {
+        if (recipe.coverImage != null && recipe.coverImage.length() > 0) {
+            names.add(recipe.coverImage);
+        }
+        for (ExportStep step : recipe.steps) {
+            if (step.stepImage != null && step.stepImage.length() > 0) {
+                names.add(step.stepImage);
+            }
+        }
+    }
+
+    private int countCategories(PackageData data) {
+        int count = 0;
+        for (ExportPlan plan : data.plans) {
+            count += plan.categories.size();
+        }
+        return count;
+    }
+
+    private int countRecipes(PackageData data) {
+        int count = data.recipes.size();
+        for (ExportPlan plan : data.plans) {
+            count += plan.recipes.size();
+        }
+        return count;
+    }
+
+    private void writeText(ZipOutputStream zip, String name, String value) throws IOException {
+        zip.putNextEntry(new ZipEntry(name));
+        zip.write(value.getBytes(StandardCharsets.UTF_8));
+        zip.closeEntry();
+    }
+
+    public static class ExportResult {
+        public File file;
+        public String fileName;
+        public PackageStats stats;
+    }
+
+    public static class PackageManifest {
+        public String type;
+        public int formatVersion;
+        public long exportedAt;
+        public PackageStats stats = new PackageStats();
+    }
+
+    public static class PackageStats {
+        public int planCount;
+        public int categoryCount;
+        public int recipeCount;
+        public int imageCount;
+    }
+
+    public static class PackageData {
+        public List<ExportPlan> plans = new ArrayList<>();
+        public List<ExportRecipe> recipes = new ArrayList<>();
+    }
+
+    public static class ExportPlan {
+        public String name;
+        public List<ExportCategory> categories = new ArrayList<>();
+        public List<ExportRecipe> recipes = new ArrayList<>();
+    }
+
+    public static class ExportCategory {
+        public String name;
+        public boolean system;
+        public int sortOrder;
+    }
+
+    public static class ExportRecipe {
+        public String categoryName;
+        public String title;
+        public String coverImage;
+        public Integer cookTime;
+        public int difficulty;
+        public String notes;
+        public long updatedAt;
+        public List<ExportIngredient> ingredients = new ArrayList<>();
+        public List<ExportStep> steps = new ArrayList<>();
+    }
+
+    public static class ExportIngredient {
+        public String name;
+        public String amount;
+        public int sortOrder;
+    }
+
+    public static class ExportStep {
+        public int stepNumber;
+        public String description;
+        public String stepImage;
+        public int timerSeconds;
+    }
+}
+
+
+===== D:\work\codex_data\my\my-food\android\app\src\main\java\com\freecat\myrecipe\transfer\RecipePackageImporter.java =====
+package com.freecat.myrecipe.transfer;
+
+import android.content.Context;
+import android.graphics.BitmapFactory;
+import android.net.Uri;
+import android.os.StatFs;
+
+import com.freecat.myrecipe.db.AppDatabase;
+import com.freecat.myrecipe.db.entity.Category;
+import com.freecat.myrecipe.db.entity.Ingredient;
+import com.freecat.myrecipe.db.entity.Plan;
+import com.freecat.myrecipe.db.entity.Recipe;
+import com.freecat.myrecipe.db.entity.RecipeStep;
+import com.google.gson.Gson;
+
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+
+public class RecipePackageImporter {
+    private static final long MAX_UNZIPPED_BYTES = 200L * 1024L * 1024L;
+    private static final int MAX_ZIP_ENTRIES = 2000;
+    private static final String PREFERENCES = "blue_flavor_recipe";
+    private static final String SELECTED_PLAN_ID = "selected_plan_id";
+    private static final String UNCATEGORIZED_NAME = "未分类";
+    private static final String[] DEFAULT_CATEGORY_NAMES = {
+            UNCATEGORIZED_NAME, "家常小炒", "汤羹煲仔", "烘焙甜点", "减脂轻食"
+    };
+
+    private final Context context;
+    private final AppDatabase database;
+    private final File imagesDir;
+    private final Gson gson = new Gson();
+    private final Map<String, PreparedImport> preparedImports = new HashMap<>();
+
+    public RecipePackageImporter(Context context) {
+        this.context = context.getApplicationContext();
+        database = AppDatabase.getInstance(this.context);
+        imagesDir = new File(this.context.getFilesDir(), "images");
+    }
+
+    public synchronized ImportPreviewResult prepareImport(Uri uri) throws IOException {
+        if (uri == null) {
+            throw new IllegalArgumentException("未选择导入文件");
+        }
+        File temporaryDir = new File(context.getCacheDir(), "import_preview_" + UUID.randomUUID());
+        if (!temporaryDir.mkdirs()) {
+            throw new IOException("无法创建导入预览目录");
+        }
+        try {
+            unzipSafely(uri, temporaryDir);
+            RecipePackageExporter.PackageManifest manifest = readJson(
+                    new File(temporaryDir, "manifest.json"), RecipePackageExporter.PackageManifest.class, "导入包缺少清单");
+            RecipePackageExporter.PackageData data = readJson(
+                    new File(temporaryDir, "data.json"), RecipePackageExporter.PackageData.class, "导入包数据无效");
+            validatePackage(manifest, data, temporaryDir);
+            String token = UUID.randomUUID().toString();
+            PreparedImport prepared = new PreparedImport();
+            prepared.temporaryDir = temporaryDir;
+            prepared.manifest = manifest;
+            prepared.data = data;
+            prepared.imageNames = collectImageNames(data);
+            preparedImports.put(token, prepared);
+            return toPreview(token, prepared);
+        } catch (IOException | RuntimeException exception) {
+            deleteRecursively(temporaryDir);
+            throw exception;
+        }
+    }
+
+    public synchronized ImportPreviewResult prepareQrImport(RecipePackageExporter.ExportRecipe recipe) throws IOException {
+        File temporaryDir = new File(context.getCacheDir(), "import_preview_" + UUID.randomUUID());
+        if (!temporaryDir.mkdirs()) {
+            throw new IOException("无法创建导入预览目录");
+        }
+        try {
+            RecipePackageExporter.PackageManifest manifest = new RecipePackageExporter.PackageManifest();
+            manifest.type = "recipe";
+            manifest.formatVersion = 1;
+            manifest.exportedAt = System.currentTimeMillis();
+            manifest.stats.planCount = 0;
+            manifest.stats.categoryCount = 1;
+            manifest.stats.recipeCount = 1;
+            manifest.stats.imageCount = 0;
+            RecipePackageExporter.PackageData data = new RecipePackageExporter.PackageData();
+            data.recipes.add(recipe);
+            validatePackage(manifest, data, temporaryDir);
+            String token = UUID.randomUUID().toString();
+            PreparedImport prepared = new PreparedImport();
+            prepared.temporaryDir = temporaryDir;
+            prepared.manifest = manifest;
+            prepared.data = data;
+            prepared.imageNames = new HashSet<>();
+            preparedImports.put(token, prepared);
+            return toPreview(token, prepared);
+        } catch (IOException | RuntimeException exception) {
+            deleteRecursively(temporaryDir);
+            throw exception;
+        }
+    }
+
+    public synchronized ImportCommitResult commitImport(String previewToken, long targetPlanId) throws IOException {
+        PreparedImport prepared = preparedImports.get(previewToken);
+        if (prepared == null) {
+            throw new IllegalArgumentException("导入预览已失效，请重新选择文件");
+        }
+        List<File> copiedImages = new ArrayList<>();
+        try {
+            if (database.cookingSessionDao().findActiveSession() != null) {
+                throw new IllegalStateException("正在制作菜谱中，请先结束制作后再导入");
+            }
+            preparedImports.remove(previewToken);
+            Map<String, String> imageNames = copyImages(prepared, copiedImages);
+            ImportCommitResult result = database.runInTransaction(() -> commit(prepared, targetPlanId, imageNames));
+            if (result.planId > 0) {
+                context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+                        .edit()
+                        .putLong(SELECTED_PLAN_ID, result.planId)
+                        .apply();
+            }
+            return result;
+        } catch (IOException | RuntimeException exception) {
+            for (File file : copiedImages) {
+                file.delete();
+            }
+            throw exception;
+        } finally {
+            deleteRecursively(prepared.temporaryDir);
+        }
+    }
+
+    public synchronized void discardImportPreview(String previewToken) {
+        PreparedImport prepared = preparedImports.remove(previewToken);
+        if (prepared != null) {
+            deleteRecursively(prepared.temporaryDir);
+        }
+    }
+
+    private void unzipSafely(Uri uri, File temporaryDir) throws IOException {
+        long totalBytes = 0L;
+        int entryCount = 0;
+        Set<String> entryNames = new HashSet<>();
+        try (InputStream source = context.getContentResolver().openInputStream(uri)) {
+            if (source == null) {
+                throw new IOException("无法读取导入文件");
+            }
+            try (ZipInputStream zip = new ZipInputStream(new BufferedInputStream(source))) {
+                ZipEntry entry;
+                byte[] buffer = new byte[8192];
+                while ((entry = zip.getNextEntry()) != null) {
+                    entryCount++;
+                    String name = entry.getName();
+                    if (entryCount > MAX_ZIP_ENTRIES || !isSafeEntryName(name) || !entryNames.add(name)) {
+                        throw new IOException("导入包包含不安全的文件条目");
+                    }
+                    if (entry.isDirectory()) {
+                        zip.closeEntry();
+                        continue;
+                    }
+                    File output = new File(temporaryDir, name);
+                    File canonicalRoot = temporaryDir.getCanonicalFile();
+                    File canonicalOutput = output.getCanonicalFile();
+                    if (!canonicalOutput.getPath().startsWith(canonicalRoot.getPath() + File.separator)) {
+                        throw new IOException("导入包路径不安全");
+                    }
+                    File parent = canonicalOutput.getParentFile();
+                    if (parent == null || (!parent.exists() && !parent.mkdirs())) {
+                        throw new IOException("无法创建导入临时目录");
+                    }
+                    try (BufferedOutputStream destination = new BufferedOutputStream(new FileOutputStream(canonicalOutput))) {
+                        int count;
+                        while ((count = zip.read(buffer)) != -1) {
+                            totalBytes += count;
+                            if (totalBytes > MAX_UNZIPPED_BYTES) {
+                                throw new IOException("导入包解压后超过 200MB 限制");
+                            }
+                            destination.write(buffer, 0, count);
+                        }
+                    }
+                    zip.closeEntry();
+                }
+            }
+        }
+    }
+
+    private void validatePackage(RecipePackageExporter.PackageManifest manifest,
+                                 RecipePackageExporter.PackageData data, File temporaryDir) throws IOException {
+        if (manifest == null || !isSupportedType(manifest.type) || data == null) {
+            throw new IOException("不是受支持的菜谱导入包");
+        }
+        if (data.plans == null) {
+            data.plans = new ArrayList<>();
+        }
+        if (data.recipes == null) {
+            data.recipes = new ArrayList<>();
+        }
+        if ("recipe".equals(manifest.type) && data.recipes.size() != 1) {
+            throw new IOException("单菜谱分享包不包含菜谱数据");
+        }
+        if (!"recipe".equals(manifest.type) && data.plans.isEmpty()) {
+            throw new IOException("方案导入包不包含方案数据");
+        }
+        for (RecipePackageExporter.ExportPlan plan : data.plans) {
+            if (plan == null || isBlank(plan.name) || plan.name.trim().length() > 30) {
+                throw new IOException("导入包包含无效方案名称");
+            }
+            if (plan.categories == null) {
+                plan.categories = new ArrayList<>();
+            }
+            for (RecipePackageExporter.ExportCategory category : plan.categories) {
+                if (category == null || isBlank(category.name) || category.name.trim().length() > 30) {
+                    throw new IOException("导入包包含无效分类名称");
+                }
+            }
+        }
+        for (RecipePackageExporter.ExportRecipe recipe : allRecipes(data)) {
+            validateRecipe(recipe, temporaryDir);
+        }
+        long requiredSpace = directorySize(temporaryDir) + 10L * 1024L * 1024L;
+        StatFs statFs = new StatFs(context.getFilesDir().getAbsolutePath());
+        if (statFs.getAvailableBytes() < requiredSpace) {
+            throw new IOException("设备可用存储空间不足，无法导入图片");
+        }
+    }
+
+    private void validateRecipe(RecipePackageExporter.ExportRecipe recipe, File temporaryDir) throws IOException {
+        if (recipe == null || isBlank(recipe.title) || recipe.title.trim().length() > 60) {
+            throw new IOException("导入包包含无效菜谱名称");
+        }
+        if (!isBlank(recipe.categoryName) && recipe.categoryName.trim().length() > 30) {
+            throw new IOException("导入包包含无效分类名称");
+        }
+        if (recipe.cookTime != null && (recipe.cookTime < 1 || recipe.cookTime > 1440)) {
+            throw new IOException("导入包包含无效用时");
+        }
+        if (recipe.steps == null || recipe.steps.isEmpty()) {
+            throw new IOException("导入菜谱至少需要一个步骤");
+        }
+        if (recipe.ingredients == null) {
+            recipe.ingredients = new ArrayList<>();
+        }
+        for (RecipePackageExporter.ExportStep step : recipe.steps) {
+            if (step == null || isBlank(step.description) || step.description.trim().length() > 1000
+                    || step.timerSeconds < 0 || step.timerSeconds > 86400) {
+                throw new IOException("导入包包含无效烹饪步骤");
+            }
+            validateImageReference(step.stepImage, temporaryDir);
+        }
+        validateImageReference(recipe.coverImage, temporaryDir);
+    }
+
+    private void validateImageReference(String imageName, File temporaryDir) throws IOException {
+        if (isBlank(imageName)) {
+            return;
+        }
+        if (!isSafeImageName(imageName)) {
+            throw new IOException("导入包图片文件名不安全");
+        }
+        File image = new File(new File(temporaryDir, "images"), imageName);
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(image.getAbsolutePath(), options);
+        if (!image.isFile() || options.outWidth < 1 || options.outHeight < 1) {
+            throw new IOException("导入包引用的图片不存在或已损坏");
+        }
+    }
+
+    private Map<String, String> copyImages(PreparedImport prepared, List<File> copiedImages) throws IOException {
+        Map<String, String> names = new HashMap<>();
+        if (!imagesDir.exists() && !imagesDir.mkdirs()) {
+            throw new IOException("无法创建图片存储目录");
+        }
+        for (String sourceName : prepared.imageNames) {
+            String targetName = UUID.randomUUID().toString() + ".jpg";
+            File source = new File(new File(prepared.temporaryDir, "images"), sourceName);
+            File target = new File(imagesDir, targetName);
+            copyFile(source, target);
+            copiedImages.add(target);
+            names.put(sourceName, targetName);
+        }
+        return names;
+    }
+
+    private ImportCommitResult commit(PreparedImport prepared, long targetPlanId, Map<String, String> imageNames) {
+        ImportCommitResult result = new ImportCommitResult();
+        boolean removeInitialPlan = "backup".equals(prepared.manifest.type) && isInitialEmptyPlan();
+        Plan initialPlan = removeInitialPlan ? database.planDao().findByName("方案一") : null;
+        if ("recipe".equals(prepared.manifest.type)) {
+            Plan targetPlan = database.planDao().findById(targetPlanId);
+            if (targetPlan == null) {
+                throw new IllegalArgumentException("请选择有效的目标方案");
+            }
+            for (RecipePackageExporter.ExportRecipe recipe : prepared.data.recipes) {
+                long recipeId = importRecipe(targetPlan.id, recipe, imageNames);
+                if (result.recipeId == 0) {
+                    result.recipeId = recipeId;
+                }
+                result.importedRecipeCount++;
+            }
+            result.planId = targetPlan.id;
+            return result;
+        }
+        for (RecipePackageExporter.ExportPlan sourcePlan : prepared.data.plans) {
+            Plan createdPlan = createImportedPlan(sourcePlan == null ? null : sourcePlan.name);
+            createDefaultCategories(createdPlan.id);
+            if (sourcePlan != null) {
+                for (RecipePackageExporter.ExportCategory category : sourcePlan.categories) {
+                    ensureCategory(createdPlan.id, category == null ? null : category.name);
+                }
+                for (RecipePackageExporter.ExportRecipe recipe : sourcePlan.recipes) {
+                    long recipeId = importRecipe(createdPlan.id, recipe, imageNames);
+                    if (result.recipeId == 0) {
+                        result.recipeId = recipeId;
+                    }
+                    result.importedRecipeCount++;
+                }
+            }
+            if (result.planId == 0) {
+                result.planId = createdPlan.id;
+            }
+            result.importedPlanCount++;
+        }
+        if (initialPlan != null) {
+            database.planDao().delete(initialPlan);
+        }
+        return result;
+    }
+
+    private long importRecipe(long planId, RecipePackageExporter.ExportRecipe source, Map<String, String> imageNames) {
+        Category category = ensureCategory(planId, source.categoryName);
+        Recipe recipe = new Recipe();
+        recipe.planId = planId;
+        recipe.categoryId = category.id;
+        recipe.title = source.title.trim();
+        recipe.coverImage = remapImage(source.coverImage, imageNames);
+        recipe.cookTime = source.cookTime;
+        recipe.difficulty = source.difficulty < 1 || source.difficulty > 5 ? 3 : source.difficulty;
+        recipe.notes = source.notes == null ? "" : source.notes;
+        recipe.updatedAt = source.updatedAt > 0 ? source.updatedAt : System.currentTimeMillis();
+        recipe.id = database.recipeDao().insert(recipe);
+        List<Ingredient> ingredients = new ArrayList<>();
+        for (int index = 0; index < source.ingredients.size(); index++) {
+            RecipePackageExporter.ExportIngredient item = source.ingredients.get(index);
+            if (item == null || isBlank(item.name)) {
+                continue;
+            }
+            Ingredient ingredient = new Ingredient();
+            ingredient.recipeId = recipe.id;
+            ingredient.name = item.name.trim();
+            ingredient.amount = item.amount == null ? "" : item.amount.trim();
+            ingredient.sortOrder = index;
+            ingredients.add(ingredient);
+        }
+        if (!ingredients.isEmpty()) {
+            database.ingredientDao().insertAll(ingredients);
+        }
+        List<RecipeStep> steps = new ArrayList<>();
+        for (int index = 0; index < source.steps.size(); index++) {
+            RecipePackageExporter.ExportStep item = source.steps.get(index);
+            RecipeStep step = new RecipeStep();
+            step.recipeId = recipe.id;
+            step.stepNumber = index + 1;
+            step.description = item.description.trim();
+            step.stepImage = remapImage(item.stepImage, imageNames);
+            step.timerSeconds = item.timerSeconds;
+            steps.add(step);
+        }
+        database.recipeStepDao().insertAll(steps);
+        return recipe.id;
+    }
+
+    private Plan createImportedPlan(String requestedName) {
+        String baseName = isBlank(requestedName) ? "导入方案" : requestedName.trim();
+        String name = baseName;
+        if (database.planDao().findByName(name) != null) {
+            name = baseName + "（导入）";
+            int number = 2;
+            while (database.planDao().findByName(name) != null) {
+                name = baseName + "（导入" + number++ + "）";
+            }
+        }
+        long now = System.currentTimeMillis();
+        Plan plan = new Plan();
+        plan.name = name;
+        plan.createdAt = now;
+        plan.updatedAt = now;
+        plan.lastOpenedAt = now;
+        plan.id = database.planDao().insert(plan);
+        return plan;
+    }
+
+    private void createDefaultCategories(long planId) {
+        for (int index = 0; index < DEFAULT_CATEGORY_NAMES.length; index++) {
+            Category category = new Category();
+            category.planId = planId;
+            category.name = DEFAULT_CATEGORY_NAMES[index];
+            category.system = index == 0;
+            category.sortOrder = index;
+            database.categoryDao().insert(category);
+        }
+    }
+
+    private Category ensureCategory(long planId, String name) {
+        if (isBlank(name) || UNCATEGORIZED_NAME.equals(name.trim())) {
+            Category uncategorized = database.categoryDao().findSystemCategory(planId);
+            if (uncategorized == null) {
+                throw new IllegalStateException("未找到未分类");
+            }
+            return uncategorized;
+        }
+        String normalized = name.trim();
+        Category category = database.categoryDao().findByName(planId, normalized);
+        if (category != null) {
+            return category;
+        }
+        Category created = new Category();
+        created.planId = planId;
+        created.name = normalized;
+        created.system = false;
+        created.sortOrder = database.categoryDao().countByPlan(planId);
+        created.id = database.categoryDao().insert(created);
+        return created;
+    }
+
+    private boolean isInitialEmptyPlan() {
+        if (database.planDao().count() != 1) {
+            return false;
+        }
+        Plan plan = database.planDao().findByName("方案一");
+        return plan != null && database.recipeDao().countByPlan(plan.id) == 0;
+    }
+
+    private String remapImage(String source, Map<String, String> imageNames) {
+        return isBlank(source) ? null : imageNames.get(source);
+    }
+
+    private ImportPreviewResult toPreview(String token, PreparedImport prepared) {
+        ImportPreviewResult result = new ImportPreviewResult();
+        result.previewToken = token;
+        result.type = prepared.manifest.type;
+        result.formatVersion = prepared.manifest.formatVersion;
+        result.exportedAt = prepared.manifest.exportedAt;
+        result.stats = new RecipePackageExporter.PackageStats();
+        result.stats.planCount = "recipe".equals(prepared.manifest.type) ? 0 : prepared.data.plans.size();
+        result.stats.categoryCount = "recipe".equals(prepared.manifest.type) ? 1 : 0;
+        result.stats.recipeCount = 0;
+        for (RecipePackageExporter.ExportPlan plan : prepared.data.plans) {
+            result.stats.categoryCount += plan.categories.size();
+            result.stats.recipeCount += plan.recipes.size();
+        }
+        result.stats.recipeCount += prepared.data.recipes.size();
+        result.stats.imageCount = prepared.imageNames.size();
+        result.recipeTitles = new ArrayList<>();
+        for (RecipePackageExporter.ExportRecipe recipe : allRecipes(prepared.data)) {
+            result.recipeTitles.add(recipe.title);
+        }
+        return result;
+    }
+
+    private List<RecipePackageExporter.ExportRecipe> allRecipes(RecipePackageExporter.PackageData data) {
+        List<RecipePackageExporter.ExportRecipe> recipes = new ArrayList<>(data.recipes);
+        for (RecipePackageExporter.ExportPlan plan : data.plans) {
+            if (plan == null) {
+                throw new IllegalArgumentException("导入包方案数据无效");
+            }
+            if (plan.categories == null) {
+                plan.categories = new ArrayList<>();
+            }
+            if (plan.recipes == null) {
+                plan.recipes = new ArrayList<>();
+            }
+            recipes.addAll(plan.recipes);
+        }
+        return recipes;
+    }
+
+    private Set<String> collectImageNames(RecipePackageExporter.PackageData data) {
+        Set<String> names = new HashSet<>();
+        for (RecipePackageExporter.ExportRecipe recipe : allRecipes(data)) {
+            if (!isBlank(recipe.coverImage)) {
+                names.add(recipe.coverImage);
+            }
+            for (RecipePackageExporter.ExportStep step : recipe.steps) {
+                if (!isBlank(step.stepImage)) {
+                    names.add(step.stepImage);
+                }
+            }
+        }
+        return names;
+    }
+
+    private <T> T readJson(File file, Class<T> type, String errorMessage) throws IOException {
+        if (!file.isFile()) {
+            throw new IOException(errorMessage);
+        }
+        try (FileInputStream input = new FileInputStream(file)) {
+            byte[] bytes = new byte[(int) file.length()];
+            int offset = 0;
+            while (offset < bytes.length) {
+                int count = input.read(bytes, offset, bytes.length - offset);
+                if (count < 0) {
+                    break;
+                }
+                offset += count;
+            }
+            T value = gson.fromJson(new String(bytes, 0, offset, StandardCharsets.UTF_8), type);
+            if (value == null) {
+                throw new IOException(errorMessage);
+            }
+            return value;
+        } catch (Exception exception) {
+            throw new IOException(errorMessage, exception);
+        }
+    }
+
+    private boolean isSupportedType(String type) {
+        return "recipe".equals(type) || "plan".equals(type) || "backup".equals(type);
+    }
+
+    private boolean isSafeEntryName(String name) {
+        if (name == null || name.length() == 0 || name.startsWith("/") || name.contains("\\") || name.contains("..")) {
+            return false;
+        }
+        if ("manifest.json".equals(name) || "data.json".equals(name) || "images".equals(name) || "images/".equals(name)) {
+            return true;
+        }
+        return name.startsWith("images/") && isSafeImageName(name.substring("images/".length()));
+    }
+
+    private boolean isSafeImageName(String name) {
+        return name != null && name.equals(name.trim()) && name.length() > 0
+                && !name.contains("/") && !name.contains("\\") && !name.contains("..");
+    }
+
+    private boolean isBlank(String value) {
+        return value == null || value.trim().length() == 0;
+    }
+
+    private long directorySize(File directory) {
+        if (!directory.exists()) {
+            return 0L;
+        }
+        if (directory.isFile()) {
+            return directory.length();
+        }
+        long size = 0L;
+        File[] children = directory.listFiles();
+        if (children != null) {
+            for (File child : children) {
+                size += directorySize(child);
+            }
+        }
+        return size;
+    }
+
+    private void copyFile(File source, File target) throws IOException {
+        try (BufferedInputStream input = new BufferedInputStream(new FileInputStream(source));
+             BufferedOutputStream output = new BufferedOutputStream(new FileOutputStream(target))) {
+            byte[] buffer = new byte[8192];
+            int count;
+            while ((count = input.read(buffer)) != -1) {
+                output.write(buffer, 0, count);
+            }
+        }
+    }
+
+    private void deleteRecursively(File file) {
+        if (file == null || !file.exists()) {
+            return;
+        }
+        if (file.isDirectory()) {
+            File[] children = file.listFiles();
+            if (children != null) {
+                for (File child : children) {
+                    deleteRecursively(child);
+                }
+            }
+        }
+        file.delete();
+    }
+
+    private static class PreparedImport {
+        File temporaryDir;
+        RecipePackageExporter.PackageManifest manifest;
+        RecipePackageExporter.PackageData data;
+        Set<String> imageNames;
+    }
+
+    public static class ImportPreviewResult {
+        public String previewToken;
+        public String type;
+        public int formatVersion;
+        public long exportedAt;
+        public RecipePackageExporter.PackageStats stats;
+        public List<String> recipeTitles;
+    }
+
+    public static class ImportCommitResult {
+        public long planId;
+        public long recipeId;
+        public int importedPlanCount;
+        public int importedRecipeCount;
+    }
+}
+
+
+===== D:\work\codex_data\my\my-food\android\app\src\main\java\com\freecat\myrecipe\transfer\RecipeQrCodec.java =====
+package com.freecat.myrecipe.transfer;
+
+import android.graphics.Bitmap;
+import android.util.Base64;
+
+import com.google.gson.Gson;
+import com.google.zxing.BarcodeFormat;
+import com.google.zxing.EncodeHintType;
+import com.google.zxing.WriterException;
+import com.google.zxing.common.BitMatrix;
+import com.google.zxing.qrcode.QRCodeWriter;
+import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.EnumMap;
+import java.util.List;
+import java.util.zip.GZIPInputStream;
+import java.util.zip.GZIPOutputStream;
+
+public class RecipeQrCodec {
+    private static final String PREFIX = "MYRECIPEQR1:";
+    private static final int MAX_QR_BYTES = 1800;
+    private static final String CAPACITY_ERROR = "当前菜谱文字内容较多，超出单张二维码容量，请使用 .myrecipe 文件分享";
+    private final Gson gson = new Gson();
+
+    public String encode(RecipePackageExporter.ExportRecipe recipe) throws IOException {
+        if (recipe == null) {
+            throw new IllegalArgumentException("菜谱不存在");
+        }
+        QrRecipe payload = QrRecipe.from(recipe);
+        byte[] compressed = gzip(gson.toJson(payload).getBytes(StandardCharsets.UTF_8));
+        String value = PREFIX + Base64.encodeToString(compressed, Base64.URL_SAFE | Base64.NO_WRAP);
+        if (value.getBytes(StandardCharsets.UTF_8).length > MAX_QR_BYTES) {
+            throw new IllegalArgumentException(CAPACITY_ERROR);
+        }
+        return value;
+    }
+
+    public RecipePackageExporter.ExportRecipe decode(String value) throws IOException {
+        if (value == null || !value.startsWith(PREFIX)) {
+            throw new IOException("不是蓝味食笺菜谱二维码");
+        }
+        if (value.getBytes(StandardCharsets.UTF_8).length > MAX_QR_BYTES) {
+            throw new IOException("二维码内容超出安全容量");
+        }
+        try {
+            byte[] compressed = Base64.decode(value.substring(PREFIX.length()), Base64.URL_SAFE | Base64.NO_WRAP);
+            QrRecipe payload = gson.fromJson(new String(ungzip(compressed), StandardCharsets.UTF_8), QrRecipe.class);
+            if (payload == null || payload.v != 1) {
+                throw new IOException("二维码菜谱格式不受支持");
+            }
+            return payload.toExportRecipe();
+        } catch (RuntimeException exception) {
+            throw new IOException("二维码内容无效", exception);
+        }
+    }
+
+    public String generatePngDataUrl(String value) throws WriterException {
+        EnumMap<EncodeHintType, Object> hints = new EnumMap<>(EncodeHintType.class);
+        hints.put(EncodeHintType.ERROR_CORRECTION, ErrorCorrectionLevel.M);
+        hints.put(EncodeHintType.MARGIN, 2);
+        BitMatrix matrix = new QRCodeWriter().encode(value, BarcodeFormat.QR_CODE, 720, 720, hints);
+        Bitmap bitmap = Bitmap.createBitmap(matrix.getWidth(), matrix.getHeight(), Bitmap.Config.ARGB_8888);
+        for (int y = 0; y < matrix.getHeight(); y++) {
+            for (int x = 0; x < matrix.getWidth(); x++) {
+                bitmap.setPixel(x, y, matrix.get(x, y) ? 0xff1f2933 : 0xffffffff);
+            }
+        }
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        bitmap.compress(Bitmap.CompressFormat.PNG, 100, output);
+        bitmap.recycle();
+        return "data:image/png;base64," + Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP);
+    }
+
+    private byte[] gzip(byte[] input) throws IOException {
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        try (GZIPOutputStream gzip = new GZIPOutputStream(output)) {
+            gzip.write(input);
+        }
+        return output.toByteArray();
+    }
+
+    private byte[] ungzip(byte[] input) throws IOException {
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        try (GZIPInputStream gzip = new GZIPInputStream(new ByteArrayInputStream(input))) {
+            byte[] buffer = new byte[2048];
+            int count;
+            while ((count = gzip.read(buffer)) != -1) {
+                output.write(buffer, 0, count);
+                if (output.size() > 1024 * 1024) {
+                    throw new IOException("二维码菜谱内容过大");
+                }
+            }
+        }
+        return output.toByteArray();
+    }
+
+    private static class QrRecipe {
+        int v = 1;
+        String t;
+        String c;
+        Integer u;
+        int d;
+        String n;
+        List<QrIngredient> i = new ArrayList<>();
+        List<QrStep> s = new ArrayList<>();
+
+        static QrRecipe from(RecipePackageExporter.ExportRecipe source) {
+            QrRecipe target = new QrRecipe();
+            target.t = source.title;
+            target.c = source.categoryName;
+            target.u = source.cookTime;
+            target.d = source.difficulty;
+            target.n = source.notes;
+            if (source.ingredients != null) {
+                for (RecipePackageExporter.ExportIngredient item : source.ingredients) {
+                    QrIngredient ingredient = new QrIngredient();
+                    ingredient.n = item.name;
+                    ingredient.a = item.amount;
+                    target.i.add(ingredient);
+                }
+            }
+            if (source.steps != null) {
+                for (RecipePackageExporter.ExportStep item : source.steps) {
+                    QrStep step = new QrStep();
+                    step.d = item.description;
+                    step.t = item.timerSeconds;
+                    target.s.add(step);
+                }
+            }
+            return target;
+        }
+
+        RecipePackageExporter.ExportRecipe toExportRecipe() {
+            RecipePackageExporter.ExportRecipe recipe = new RecipePackageExporter.ExportRecipe();
+            recipe.title = t;
+            recipe.categoryName = c;
+            recipe.cookTime = u;
+            recipe.difficulty = d;
+            recipe.notes = n;
+            recipe.updatedAt = System.currentTimeMillis();
+            recipe.coverImage = null;
+            if (i != null) {
+                for (int index = 0; index < i.size(); index++) {
+                    QrIngredient source = i.get(index);
+                    RecipePackageExporter.ExportIngredient item = new RecipePackageExporter.ExportIngredient();
+                    item.name = source == null ? null : source.n;
+                    item.amount = source == null ? null : source.a;
+                    item.sortOrder = index;
+                    recipe.ingredients.add(item);
+                }
+            }
+            if (s != null) {
+                for (int index = 0; index < s.size(); index++) {
+                    QrStep source = s.get(index);
+                    RecipePackageExporter.ExportStep item = new RecipePackageExporter.ExportStep();
+                    item.stepNumber = index + 1;
+                    item.description = source == null ? null : source.d;
+                    item.timerSeconds = source == null ? 0 : source.t;
+                    item.stepImage = null;
+                    recipe.steps.add(item);
+                }
+            }
+            return recipe;
+        }
+    }
+
+    private static class QrIngredient {
+        String n;
+        String a;
+    }
+
+    private static class QrStep {
+        String d;
+        int t;
+    }
+}
+
+
 ===== D:\work\codex_data\my\my-food\android\app\src\main\java\com\freecat\myrecipe\util\ImageStorageHelper.java =====
 package com.freecat.myrecipe.util;
 
@@ -2306,6 +3574,7 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
 
 import androidx.annotation.Nullable;
 import androidx.activity.OnBackPressedCallback;
@@ -2313,7 +3582,9 @@ import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.PickVisualMediaRequest;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
 import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.webkit.WebViewAssetLoader;
@@ -2329,12 +3600,22 @@ import java.io.File;
 public class MainActivity extends AppCompatActivity {
     public static final String EXTRA_OPEN_COOKING = "openCooking";
     private static final String PENDING_IMAGE_CALLBACK_ID = "pendingImageCallbackId";
+    private static final String PENDING_IMPORT_CALLBACK_ID = "pendingImportCallbackId";
+    private static final String PENDING_IMPORT_URI = "pendingImportUri";
+    private static final String PENDING_QR_CALLBACK_ID = "pendingQrCallbackId";
     private WebView webView;
     private AndroidBridge androidBridge;
     private ActivityResultLauncher<PickVisualMediaRequest> imagePickerLauncher;
     private ActivityResultLauncher<String> notificationPermissionLauncher;
+    private ActivityResultLauncher<String[]> importFilePickerLauncher;
+    private ActivityResultLauncher<String> cameraPermissionLauncher;
+    private ActivityResultLauncher<Intent> qrScanLauncher;
     private String pendingImageCallbackId;
+    private String pendingImportCallbackId;
+    private Uri pendingImportUri;
+    private String pendingQrCallbackId;
     private boolean pendingOpenCooking;
+    private boolean pendingOpenImport;
     private boolean keepScreenOnRequested;
 
     @Override
@@ -2350,18 +3631,47 @@ public class MainActivity extends AppCompatActivity {
                         new RecipeTimerManager(this).openNotificationSettings();
                     }
                 });
+        importFilePickerLauncher = registerForActivityResult(
+                new ActivityResultContracts.OpenDocument(),
+                this::onImportFileSelected);
+        cameraPermissionLauncher = registerForActivityResult(
+                new ActivityResultContracts.RequestPermission(),
+                this::onCameraPermissionResult);
+        qrScanLauncher = registerForActivityResult(
+                new ActivityResultContracts.StartActivityForResult(),
+                this::onQrScanResult);
         pendingImageCallbackId = savedInstanceState == null
                 ? null
                 : savedInstanceState.getString(PENDING_IMAGE_CALLBACK_ID);
+        pendingImportCallbackId = savedInstanceState == null
+                ? null
+                : savedInstanceState.getString(PENDING_IMPORT_CALLBACK_ID);
+        pendingQrCallbackId = savedInstanceState == null
+                ? null
+                : savedInstanceState.getString(PENDING_QR_CALLBACK_ID);
+        String restoredImportUri = savedInstanceState == null
+                ? null
+                : savedInstanceState.getString(PENDING_IMPORT_URI);
+        if (restoredImportUri != null) {
+            pendingImportUri = Uri.parse(restoredImportUri);
+            pendingOpenImport = true;
+        }
         pendingOpenCooking = getIntent().getBooleanExtra(EXTRA_OPEN_COOKING, false);
+        receiveExternalImport(getIntent());
+        WindowCompat.setDecorFitsSystemWindows(getWindow(), true);
         webView = new WebView(this);
-        setContentView(webView);
-        ViewCompat.setOnApplyWindowInsetsListener(webView, (view, windowInsets) -> {
-            androidx.core.graphics.Insets systemBars = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars());
-            view.setPadding(systemBars.left, systemBars.top, systemBars.right, systemBars.bottom);
+        FrameLayout root = new FrameLayout(this);
+        root.addView(webView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+        setContentView(root);
+        ViewCompat.setOnApplyWindowInsetsListener(root, (view, windowInsets) -> {
+            androidx.core.graphics.Insets insets = windowInsets.getInsets(
+                    WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+            view.setPadding(insets.left, insets.top, insets.right, insets.bottom);
             return windowInsets;
         });
-        ViewCompat.requestApplyInsets(webView);
+        ViewCompat.requestApplyInsets(root);
         configureWebView();
         new Thread(() -> new RecipeTimerManager(this).restoreOnAppStart()).start();
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
@@ -2396,6 +3706,7 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 openCookingPageIfNeeded();
+                openImportPageIfNeeded();
             }
         });
         RecipeRepository recipeRepository = new RecipeRepository(this);
@@ -2417,7 +3728,23 @@ public class MainActivity extends AppCompatActivity {
                     public void requestTimerPermissions() {
                         MainActivity.this.requestTimerPermissions();
                     }
+
+                    @Override
+                    public void sharePackage(File file) {
+                        MainActivity.this.sharePackage(file);
+                    }
+
+                    @Override
+                    public void pickImportFile(String callbackId) {
+                        MainActivity.this.pickImportFile(callbackId);
+                    }
+
+                    @Override
+                    public void scanRecipeQrCode(String callbackId) {
+                        MainActivity.this.scanRecipeQrCode(callbackId);
+                    }
                 });
+        androidBridge.setPendingImportUri(pendingImportUri);
         webView.addJavascriptInterface(androidBridge, "AndroidBridge");
         webView.loadUrl("https://appassets.androidplatform.net/assets/web/index.html");
     }
@@ -2444,10 +3771,91 @@ public class MainActivity extends AppCompatActivity {
         androidBridge.completeImageSelection(callbackId, uri, null);
     }
 
+    private void pickImportFile(String callbackId) {
+        runOnUiThread(() -> {
+            if (pendingImportCallbackId != null) {
+                androidBridge.completeImportSelection(callbackId, null);
+                return;
+            }
+            pendingImportCallbackId = callbackId;
+            importFilePickerLauncher.launch(new String[]{
+                    "application/octet-stream", "application/zip", "application/x-myrecipe", "*/*"
+            });
+        });
+    }
+
+    private void onImportFileSelected(@Nullable Uri uri) {
+        String callbackId = pendingImportCallbackId;
+        pendingImportCallbackId = null;
+        if (uri != null) {
+            pendingImportUri = uri;
+            pendingOpenImport = true;
+        }
+        if (androidBridge != null) {
+            androidBridge.setPendingImportUri(uri);
+            if (callbackId != null) {
+                androidBridge.completeImportSelection(callbackId, uri);
+            }
+        }
+        openImportPageIfNeeded();
+    }
+
+    private void scanRecipeQrCode(String callbackId) {
+        runOnUiThread(() -> {
+            if (pendingQrCallbackId != null) {
+                androidBridge.completeQrScan(callbackId, null, "已有扫码请求");
+                return;
+            }
+            pendingQrCallbackId = callbackId;
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
+                    == PackageManager.PERMISSION_GRANTED) {
+                launchQrScanner();
+            } else {
+                cameraPermissionLauncher.launch(Manifest.permission.CAMERA);
+            }
+        });
+    }
+
+    private void onCameraPermissionResult(boolean granted) {
+        if (pendingQrCallbackId == null) {
+            return;
+        }
+        if (granted) {
+            launchQrScanner();
+            return;
+        }
+        String callbackId = pendingQrCallbackId;
+        pendingQrCallbackId = null;
+        if (androidBridge != null) {
+            androidBridge.completeQrScan(callbackId, null, "需要相机权限后才能扫描二维码");
+        }
+    }
+
+    private void launchQrScanner() {
+        qrScanLauncher.launch(new Intent(this, QrScanActivity.class));
+    }
+
+    private void onQrScanResult(androidx.activity.result.ActivityResult result) {
+        String callbackId = pendingQrCallbackId;
+        pendingQrCallbackId = null;
+        if (callbackId == null || androidBridge == null) {
+            return;
+        }
+        if (result.getResultCode() != RESULT_OK || result.getData() == null) {
+            androidBridge.completeQrScan(callbackId, null, "已取消扫码");
+            return;
+        }
+        androidBridge.completeQrScan(callbackId,
+                result.getData().getStringExtra(QrScanActivity.EXTRA_QR_TEXT), null);
+    }
+
     @Override
     protected void onSaveInstanceState(Bundle outState) {
         super.onSaveInstanceState(outState);
         outState.putString(PENDING_IMAGE_CALLBACK_ID, pendingImageCallbackId);
+        outState.putString(PENDING_IMPORT_CALLBACK_ID, pendingImportCallbackId);
+        outState.putString(PENDING_QR_CALLBACK_ID, pendingQrCallbackId);
+        outState.putString(PENDING_IMPORT_URI, pendingImportUri == null ? null : pendingImportUri.toString());
     }
 
     public void setKeepScreenOn(boolean enable) {
@@ -2501,6 +3909,36 @@ public class MainActivity extends AppCompatActivity {
         webView.evaluateJavascript("window.location.hash='#/cooking';", null);
     }
 
+    private void openImportPageIfNeeded() {
+        if (!pendingOpenImport || webView == null) {
+            return;
+        }
+        pendingOpenImport = false;
+        webView.evaluateJavascript("window.location.hash='#/import-preview';", null);
+    }
+
+    private void receiveExternalImport(Intent intent) {
+        if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction()) || intent.getData() == null) {
+            return;
+        }
+        Uri uri = intent.getData();
+        if ("content".equals(uri.getScheme()) || "file".equals(uri.getScheme())) {
+            pendingImportUri = uri;
+            pendingOpenImport = true;
+        }
+    }
+
+    private void sharePackage(File file) {
+        runOnUiThread(() -> {
+            Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", file);
+            Intent intent = new Intent(Intent.ACTION_SEND);
+            intent.setType("application/octet-stream");
+            intent.putExtra(Intent.EXTRA_STREAM, uri);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(Intent.createChooser(intent, "分享菜谱包"));
+        });
+    }
+
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
@@ -2509,6 +3947,11 @@ public class MainActivity extends AppCompatActivity {
             pendingOpenCooking = true;
             openCookingPageIfNeeded();
         }
+        receiveExternalImport(intent);
+        if (androidBridge != null) {
+            androidBridge.setPendingImportUri(pendingImportUri);
+        }
+        openImportPageIfNeeded();
     }
 
     @Override
@@ -2521,6 +3964,130 @@ public class MainActivity extends AppCompatActivity {
             webView.destroy();
         }
         super.onDestroy();
+    }
+}
+
+
+===== D:\work\codex_data\my\my-food\android\app\src\main\java\com\freecat\myrecipe\QrScanActivity.java =====
+package com.freecat.myrecipe;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.graphics.Color;
+import android.os.Bundle;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.FrameLayout;
+import android.widget.ImageButton;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import androidx.annotation.Nullable;
+
+import com.google.zxing.BarcodeFormat;
+import com.google.zxing.ResultPoint;
+import com.journeyapps.barcodescanner.BarcodeCallback;
+import com.journeyapps.barcodescanner.BarcodeResult;
+import com.journeyapps.barcodescanner.DecoratedBarcodeView;
+import com.journeyapps.barcodescanner.DefaultDecoderFactory;
+
+import java.util.Collections;
+
+public class QrScanActivity extends Activity {
+    public static final String EXTRA_QR_TEXT = "qrText";
+    private DecoratedBarcodeView scannerView;
+    private boolean delivered;
+
+    @Override
+    protected void onCreate(@Nullable Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        scannerView = new DecoratedBarcodeView(this);
+        scannerView.getBarcodeView().setDecoderFactory(new DefaultDecoderFactory(
+                Collections.singletonList(BarcodeFormat.QR_CODE)));
+        FrameLayout root = new FrameLayout(this);
+        root.addView(scannerView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
+        root.addView(createTopBar(), new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                dp(64),
+                Gravity.TOP));
+        setContentView(root);
+        scannerView.decodeSingle(new BarcodeCallback() {
+            @Override
+            public void barcodeResult(BarcodeResult result) {
+                handleResult(result == null ? null : result.getText());
+            }
+
+            @Override
+            public void possibleResultPoints(java.util.List<ResultPoint> resultPoints) {
+            }
+        });
+    }
+
+    private View createTopBar() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(8), 0, dp(16), 0);
+        bar.setBackgroundColor(Color.argb(220, 255, 255, 255));
+
+        ImageButton closeButton = new ImageButton(this);
+        closeButton.setImageResource(android.R.drawable.ic_menu_close_clear_cancel);
+        closeButton.setBackgroundColor(Color.TRANSPARENT);
+        closeButton.setContentDescription("关闭扫码");
+        closeButton.setOnClickListener(view -> finish());
+        bar.addView(closeButton, new LinearLayout.LayoutParams(dp(48), dp(48)));
+
+        TextView hint = new TextView(this);
+        hint.setText("将《蓝味食笺》菜谱二维码放入框内即可自动识别");
+        hint.setTextColor(Color.rgb(44, 51, 56));
+        hint.setTextSize(14);
+        hint.setGravity(Gravity.CENTER_VERTICAL);
+        bar.addView(hint, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+        return bar;
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private void handleResult(String value) {
+        if (delivered) {
+            return;
+        }
+        if (value == null || !value.startsWith("MYRECIPEQR1:")) {
+            Toast.makeText(this, "请扫描蓝味食笺菜谱二维码", Toast.LENGTH_SHORT).show();
+            scannerView.decodeSingle(new BarcodeCallback() {
+                @Override
+                public void barcodeResult(BarcodeResult result) {
+                    handleResult(result == null ? null : result.getText());
+                }
+
+                @Override
+                public void possibleResultPoints(java.util.List<ResultPoint> resultPoints) {
+                }
+            });
+            return;
+        }
+        delivered = true;
+        Intent intent = new Intent();
+        intent.putExtra(EXTRA_QR_TEXT, value);
+        setResult(RESULT_OK, intent);
+        finish();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        scannerView.resume();
+    }
+
+    @Override
+    protected void onPause() {
+        scannerView.pause();
+        super.onPause();
     }
 }
 
@@ -2571,7 +4138,7 @@ function submit() {
 
 <style scoped>
 .name-editor {
-  padding: 20px 20px 0;
+  padding: 20px;
 }
 
 h2 {
@@ -2590,6 +4157,7 @@ h2 {
 }
 </style>
 
+
 ===== D:\work\codex_data\my\my-food\frontend\src\router\index.js =====
 import { createRouter, createWebHashHistory } from 'vue-router'
 import HomePage from '../views/HomePage.vue'
@@ -2598,6 +4166,8 @@ import CategoryManagePage from '../views/CategoryManagePage.vue'
 import RecipeEditPage from '../views/RecipeEditPage.vue'
 import RecipeDetailPage from '../views/RecipeDetailPage.vue'
 import CookingSessionPage from '../views/CookingSessionPage.vue'
+import DataSharePage from '../views/DataSharePage.vue'
+import ImportPreviewPage from '../views/ImportPreviewPage.vue'
 
 const router = createRouter({
   history: createWebHashHistory(),
@@ -2608,7 +4178,9 @@ const router = createRouter({
     { path: '/recipe/new', name: 'recipe-new', component: RecipeEditPage },
     { path: '/recipe/:id/edit', name: 'recipe-edit', component: RecipeEditPage },
     { path: '/recipe/:id', name: 'recipe-detail', component: RecipeDetailPage },
-    { path: '/cooking', name: 'cooking', component: CookingSessionPage }
+    { path: '/cooking', name: 'cooking', component: CookingSessionPage },
+    { path: '/data-share', name: 'data-share', component: DataSharePage },
+    { path: '/import-preview', name: 'import-preview', component: ImportPreviewPage }
   ]
 })
 
@@ -2628,6 +4200,7 @@ const state = reactive({
   activeTimer: null,
   timerRemainingMillis: 0,
   timerPermissions: null,
+  importPreview: null,
   loading: false,
   initialized: false
 })
@@ -2712,7 +4285,32 @@ export function useAppStore() {
     resumeTimer: () => mutateCooking('resumeTimer'),
     cancelTimer: () => mutateCooking('cancelTimer'),
     setKeepScreenOn: (enabled) => callNative('setKeepScreenOn', { enabled }),
-    requestTimerPermissions: () => callNative('requestTimerPermissions')
+    requestTimerPermissions: () => callNative('requestTimerPermissions'),
+    exportRecipe: (recipeId) => callNative('exportRecipe', { recipeId }),
+    generateRecipeQrCode: (recipeId) => callNative('generateRecipeQrCode', { recipeId }),
+    exportPlan: (planId) => callNative('exportPlan', { planId }),
+    exportAllBackup: () => callNative('exportAllBackup'),
+    pickImportFile: () => callNative('pickImportFile'),
+    async scanRecipeQrCode() {
+      const preview = await callNative('scanRecipeQrCode')
+      state.importPreview = preview
+      return preview
+    },
+    async prepareImportFromPendingUri() {
+      const preview = await callNative('prepareImportFromPendingUri')
+      state.importPreview = preview
+      return preview
+    },
+    async commitImport(previewToken, targetPlanId) {
+      const result = await callNative('commitImport', { previewToken, targetPlanId })
+      state.importPreview = null
+      await refresh()
+      return result
+    },
+    async discardImportPreview(previewToken) {
+      if (previewToken) await callNative('discardImportPreview', { previewToken })
+      state.importPreview = null
+    }
   }
 }
 
@@ -2729,7 +4327,8 @@ const mockState = {
   steps: [],
   selectedPlanId: 0,
   cookingSession: null,
-  activeTimer: null
+  activeTimer: null,
+  pendingImportPreview: null
 }
 
 function nextId() {
@@ -2933,6 +4532,107 @@ function pickMockImage() {
   })
 }
 
+function pickMockImportFile() {
+  return new Promise((resolve) => {
+    const input = document.createElement('input')
+    input.type = 'file'
+    input.accept = '.myrecipe,application/zip,application/octet-stream'
+    input.style.display = 'none'
+    const finish = (result) => {
+      input.remove()
+      resolve(result)
+    }
+    input.addEventListener('change', () => {
+      const file = input.files?.[0]
+      if (!file) {
+        finish({ cancelled: true })
+        return
+      }
+      const name = file.name.toLowerCase()
+      mockState.pendingImportPreview = createMockImportPreview(name.includes('backup') ? 'backup' : name.includes('plan') ? 'plan' : 'recipe')
+      finish({ cancelled: false })
+    })
+    input.addEventListener('cancel', () => finish({ cancelled: true }), { once: true })
+    document.body.appendChild(input)
+    input.click()
+  })
+}
+
+function createMockImportPreview(type = 'recipe') {
+  mockBootstrap()
+  const plan = mockState.plans.find((item) => item.id === mockState.selectedPlanId)
+  const source = mockState.recipes.find((item) => item.planId === plan.id)
+  const recipe = source
+    ? clone(source)
+    : { title: '导入示例菜谱', categoryId: mockState.categories.find((item) => item.planId === plan.id && item.system)?.id, cookTime: null, difficulty: 3, notes: '', coverImage: null }
+  return {
+    previewToken: `mock-import-${nextId()}`,
+    type,
+    formatVersion: 1,
+    exportedAt: Date.now(),
+    stats: {
+      planCount: type === 'recipe' ? 0 : 1,
+      categoryCount: type === 'recipe' ? 0 : mockState.categories.filter((item) => item.planId === plan.id).length,
+      recipeCount: 1,
+      imageCount: 0
+    },
+    recipeTitles: [recipe.title],
+    mockRecipe: recipe,
+    mockPlanName: plan.name
+  }
+}
+
+function mockQrDataUrl(title) {
+  const safeTitle = String(title || '蓝味食笺').replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[character]))
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="720" height="720" viewBox="0 0 720 720"><rect width="720" height="720" fill="#fff"/><rect x="46" y="46" width="628" height="628" fill="none" stroke="#2c3338" stroke-width="18"/><text x="360" y="335" text-anchor="middle" font-size="42" fill="#2c3338">蓝味食笺</text><text x="360" y="392" text-anchor="middle" font-size="24" fill="#6b8e9b">浏览器调试二维码</text><text x="360" y="446" text-anchor="middle" font-size="22" fill="#2c3338">${safeTitle}</text></svg>`
+  return `data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(svg)))}`
+}
+
+function createMockQrPreview() {
+  mockBootstrap()
+  mockState.pendingImportPreview = createMockImportPreview('recipe')
+  return clone(mockState.pendingImportPreview)
+}
+
+function importMockPreview(payload) {
+  const preview = mockState.pendingImportPreview
+  if (!preview || preview.previewToken !== payload.previewToken) throw new Error('导入预览已失效，请重新选择文件')
+  if (mockState.cookingSession) throw new Error('正在制作菜谱中，请先结束制作后再导入')
+  const source = preview.mockRecipe
+  const ingredients = source.id ? mockState.ingredients.filter((item) => item.recipeId === source.id) : []
+  const steps = source.id ? mockState.steps.filter((item) => item.recipeId === source.id) : [{ description: '按喜好完成烹饪', stepImage: null, timerSeconds: 0 }]
+  const payloadRecipe = (planId) => ({
+    id: 0,
+    planId,
+    categoryId: 0,
+    title: source.title,
+    coverImage: null,
+    cookTime: source.cookTime,
+    difficulty: source.difficulty || 3,
+    notes: source.notes || '',
+    ingredients: ingredients.map((item) => ({ name: item.name, amount: item.amount })),
+    steps: steps.map((item) => ({ description: item.description, stepImage: null, timerSeconds: item.timerSeconds || 0 }))
+  })
+  let planId = Number(payload.targetPlanId || 0)
+  if (preview.type === 'recipe') {
+    getMockPlan(planId)
+  } else {
+    let planName = preview.mockPlanName || '导入方案'
+    if (mockState.plans.some((item) => item.name === planName)) planName = `${planName}（导入）`
+    let index = 2
+    while (mockState.plans.some((item) => item.name === planName)) planName = `${preview.mockPlanName || '导入方案'}（导入${index++}）`
+    const now = Date.now()
+    const plan = { id: nextId(), name: planName, lastOpenedAt: now, createdAt: now, updatedAt: now }
+    mockState.plans.push(plan)
+    createDefaultCategories(plan.id)
+    planId = plan.id
+    mockState.selectedPlanId = planId
+  }
+  const detail = saveMockRecipe(payloadRecipe(planId))
+  mockState.pendingImportPreview = null
+  return { planId, recipeId: detail.recipe.id, importedPlanCount: preview.type === 'recipe' ? 0 : 1, importedRecipeCount: 1 }
+}
+
 function callMock(method, payload) {
   const now = Date.now()
   if (method === 'getBootstrapState') return mockBootstrap()
@@ -3056,6 +4756,35 @@ function callMock(method, payload) {
     }).sort((left, right) => right.updatedAt - left.updatedAt))
   }
   if (method === 'pickAndCompressImage') return pickMockImage()
+  if (method === 'exportRecipe' || method === 'exportPlan' || method === 'exportAllBackup') {
+    return { fileName: `blue-flavor-${Date.now()}.myrecipe`, stats: { planCount: 1, categoryCount: 0, recipeCount: 1, imageCount: 0 } }
+  }
+  if (method === 'generateRecipeQrCode') {
+    const detail = recipeDetail(payload.recipeId)
+    const qrText = JSON.stringify({
+      v: 1,
+      t: detail.recipe.title,
+      c: mockState.categories.find((item) => item.id === detail.recipe.categoryId)?.name || '未分类',
+      u: detail.recipe.cookTime,
+      d: detail.recipe.difficulty,
+      n: detail.recipe.notes,
+      i: detail.ingredients.map((item) => [item.name, item.amount]),
+      s: detail.steps.map((item) => [item.description, item.timerSeconds])
+    })
+    if (new TextEncoder().encode(qrText).length > 1800) throw new Error('当前菜谱文字内容较多，超出单张二维码容量，请使用 .myrecipe 文件分享')
+    return { title: detail.recipe.title, dataUrl: mockQrDataUrl(detail.recipe.title) }
+  }
+  if (method === 'scanRecipeQrCode') return createMockQrPreview()
+  if (method === 'pickImportFile') return pickMockImportFile()
+  if (method === 'prepareImportFromPendingUri') {
+    if (!mockState.pendingImportPreview) mockState.pendingImportPreview = createMockImportPreview()
+    return clone(mockState.pendingImportPreview)
+  }
+  if (method === 'commitImport') return importMockPreview(payload)
+  if (method === 'discardImportPreview') {
+    mockState.pendingImportPreview = null
+    return true
+  }
   if (method === 'getCookingState') return mockCookingState()
   if (method === 'startCooking') {
     const recipe = getMockRecipe(payload.recipeId)
@@ -3280,7 +5009,7 @@ async function deleteCategory(category) {
 }
 
 .page-actions {
-  margin: 22px 20px 0;
+  margin: 24px 20px 28px;
 }
 
 .page-actions :deep(.van-button) {
@@ -3507,7 +5236,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.cooking-page { padding-bottom: 138px; }
+.cooking-page { padding-bottom: 156px; }
 .finish-link { border: 0; background: transparent; color: #9a714c; font-size: 14px; }
 .cooking-section { margin: 16px 20px; }
 .cooking-section h2 { margin: 0 0 10px; color: var(--text-primary); font-size: 18px; }
@@ -3527,10 +5256,9 @@ onBeforeUnmount(() => {
 .step-body p { margin: 4px 0 11px; color: var(--text-primary); line-height: 1.65; white-space: pre-wrap; }
 .step-body img { display: block; width: 100%; max-height: 230px; margin: 0 0 10px; border-radius: 10px; object-fit: cover; }
 .start-timer { padding: 7px 10px; border: 0; border-radius: 15px; background: var(--wood-soft); color: #9a714c; font-size: 13px; }
-.timer-control { position: fixed; right: 0; bottom: 0; left: 0; z-index: 3; padding: 12px 20px 0; border-top: 1px solid var(--hairline-border); background: var(--card-background); text-align: center; }
+.timer-control { position: fixed; right: 0; bottom: 0; left: 0; z-index: 3; padding: 14px 20px max(20px, calc(env(safe-area-inset-bottom) + 12px)); border-top: 1px solid var(--hairline-border); background: var(--card-background); text-align: center; }
 .timer-label { display: block; overflow: hidden; color: var(--text-secondary); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
 .timer-control strong { display: block; margin: 4px 0 10px; color: var(--text-primary); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 34px; letter-spacing: 1px; }
-.timer-control.completed { padding-bottom: 0; }
 .timer-control .timer-complete { padding: 4px 0 12px; color: #9a714c; font-family: inherit; font-size: 17px; }
 .timer-control > div { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .timer-control :deep(.van-button) { height: 44px; border-radius: 22px; }
@@ -3538,10 +5266,124 @@ onBeforeUnmount(() => {
 </style>
 
 
+===== D:\work\codex_data\my\my-food\frontend\src\views\DataSharePage.vue =====
+<script setup>
+import { computed, ref } from 'vue'
+import { showFailToast, showSuccessToast } from 'vant'
+import { useRouter } from 'vue-router'
+import { useAppStore } from '../stores/app'
+
+const router = useRouter()
+const store = useAppStore()
+const busy = ref('')
+const currentPlan = computed(() => store.currentPlan.value)
+const cooking = computed(() => Boolean(store.state.activeCooking))
+
+async function pickImport() {
+  if (cooking.value) {
+    showFailToast('正在制作菜谱中，请先结束制作后再导入')
+    return
+  }
+  busy.value = 'import'
+  try {
+    const result = await store.pickImportFile()
+    if (!result?.cancelled) router.push('/import-preview')
+  } catch (error) {
+    showFailToast(error.message || '选择导入文件失败')
+  } finally {
+    busy.value = ''
+  }
+}
+
+async function scanRecipeQrCode() {
+  if (cooking.value) {
+    showFailToast('正在制作菜谱中，请先结束制作后再导入')
+    return
+  }
+  busy.value = 'scan'
+  try {
+    await store.scanRecipeQrCode()
+    router.push('/import-preview')
+  } catch (error) {
+    if (error.message !== '已取消扫码') showFailToast(error.message || '扫描二维码失败')
+  } finally {
+    busy.value = ''
+  }
+}
+
+async function exportPlan() {
+  if (!currentPlan.value) return
+  busy.value = 'plan'
+  try {
+    await store.exportPlan(currentPlan.value.id)
+    showSuccessToast('已打开系统分享面板')
+  } catch (error) {
+    showFailToast(error.message || '导出方案失败')
+  } finally {
+    busy.value = ''
+  }
+}
+
+async function exportBackup() {
+  busy.value = 'backup'
+  try {
+    await store.exportAllBackup()
+    showSuccessToast('已打开系统分享面板')
+  } catch (error) {
+    showFailToast(error.message || '备份失败')
+  } finally {
+    busy.value = ''
+  }
+}
+</script>
+
+<template>
+  <section class="page data-share-page">
+    <van-nav-bar title="数据与分享" left-text="返回" left-arrow @click-left="router.back()" />
+    <section class="share-card">
+      <div class="card-heading"><van-icon name="down" size="20" /><h2>导入菜谱包</h2></div>
+      <p>从手机文件管理器选择 `.myrecipe` 文件，导入前会先验证并展示预览。</p>
+      <p v-if="cooking" class="locked-note">制作进行中，结束制作后才能导入数据。</p>
+      <van-button block plain type="primary" :loading="busy === 'import'" :disabled="cooking" @click="pickImport">选择 .myrecipe 文件</van-button>
+      <van-button block plain type="primary" :loading="busy === 'scan'" :disabled="cooking" @click="scanRecipeQrCode">扫描菜谱二维码</van-button>
+    </section>
+
+    <section class="share-card">
+      <div class="card-heading"><van-icon name="share-o" size="20" /><h2>导出与分享</h2></div>
+      <p>导出的菜谱包只包含本地菜谱、分类和实际引用图片，不含账号或设备信息。</p>
+      <van-cell :title="`分享当前方案${currentPlan ? `：${currentPlan.name}` : ''}`" label="导出当前方案的全部菜谱与图片" is-link @click="exportPlan">
+        <template #right-icon><van-loading v-if="busy === 'plan'" size="18" /><van-icon v-else name="arrow" /></template>
+      </van-cell>
+      <van-cell title="备份全部方案" label="生成全量迁移包，用于迁移到新设备" is-link @click="exportBackup">
+        <template #right-icon><van-loading v-if="busy === 'backup'" size="18" /><van-icon v-else name="arrow" /></template>
+      </van-cell>
+    </section>
+
+    <section class="share-card about-card">
+      <div class="card-heading"><van-icon name="info-o" size="20" /><h2>关于《蓝味食笺》</h2></div>
+      <p>所有数据仅保存在当前设备。本应用没有账号体系、没有云端同步，也不申请网络权限。</p>
+      <span>当前版本 0.1.0</span>
+    </section>
+  </section>
+</template>
+
+<style scoped>
+.data-share-page { padding-bottom: 28px; }
+.share-card { margin: 16px 20px; padding: 16px; border: 1px solid var(--hairline-border); border-radius: 14px; background: var(--card-background); box-shadow: var(--card-shadow); }
+.card-heading { display: flex; align-items: center; gap: 8px; color: var(--brand-color); }
+.card-heading h2 { margin: 0; color: var(--text-primary); font-size: 17px; }
+.share-card p { margin: 11px 0 14px; color: var(--text-secondary); font-size: 14px; line-height: 1.65; }
+.share-card :deep(.van-cell) { padding: 12px 0; }
+.share-card :deep(.van-button + .van-button) { margin-top: 10px; }
+.locked-note { padding: 9px; border: 1px solid #ead9c7; border-radius: 10px; background: var(--wood-soft); color: #9a714c !important; }
+.about-card span { color: var(--text-secondary); font-size: 13px; }
+</style>
+
+
 ===== D:\work\codex_data\my\my-food\frontend\src\views\HomePage.vue =====
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { showFailToast, showToast } from 'vant'
+import { showFailToast } from 'vant'
 import { useRouter } from 'vue-router'
 import { imageUrl } from '../utils/bridge'
 import { useAppStore } from '../stores/app'
@@ -3633,7 +5475,7 @@ onBeforeUnmount(() => {
           <span>{{ currentPlan?.name || '方案一' }}</span>
           <van-icon name="arrow-down" size="12" />
         </button>
-        <button class="data-button" type="button" aria-label="数据与分享" @click="showToast('数据与分享将在后续阶段接入')">
+        <button class="data-button" type="button" aria-label="数据与分享" @click="router.push('/data-share')">
           <van-icon name="share-o" size="21" />
         </button>
       </div>
@@ -3706,7 +5548,7 @@ onBeforeUnmount(() => {
 }
 
 .home-header {
-  padding: 22px 20px 10px;
+  padding: max(28px, calc(env(safe-area-inset-top) + 14px)) 20px 10px;
 }
 
 .home-header h1 {
@@ -3920,10 +5762,171 @@ onBeforeUnmount(() => {
 .create-recipe {
   position: fixed;
   right: 20px;
-  bottom: max(20px, env(safe-area-inset-bottom));
+  bottom: max(24px, calc(env(safe-area-inset-bottom) + 14px));
   min-width: 124px;
   box-shadow: 0 2px 10px rgba(44, 51, 56, 0.08);
 }
+</style>
+
+
+===== D:\work\codex_data\my\my-food\frontend\src\views\ImportPreviewPage.vue =====
+<script setup>
+import { computed, onMounted, ref } from 'vue'
+import { showFailToast, showSuccessToast } from 'vant'
+import { onBeforeRouteLeave, useRouter } from 'vue-router'
+import { useAppStore } from '../stores/app'
+
+const router = useRouter()
+const store = useAppStore()
+const loading = ref(true)
+const importing = ref(false)
+const pickerVisible = ref(false)
+const importResult = ref(null)
+const targetPlanId = ref(0)
+const preview = computed(() => store.state.importPreview)
+const isRecipe = computed(() => preview.value?.type === 'recipe')
+const typeLabel = computed(() => ({ recipe: '单菜谱分享', plan: '整方案分享', backup: '数据迁移包' }[preview.value?.type] || '导入包'))
+const targetPlanName = computed(() => store.state.plans.find((plan) => plan.id === targetPlanId.value)?.name || '请选择方案')
+
+function formatDate(timestamp) {
+  if (!timestamp) return '未知时间'
+  return new Date(timestamp).toLocaleString('zh-CN', { hour12: false })
+}
+
+async function loadPreview() {
+  loading.value = true
+  try {
+    if (!store.state.initialized) await store.refresh()
+    if (!preview.value) await store.prepareImportFromPendingUri()
+    targetPlanId.value = store.state.selectedPlanId
+  } catch (error) {
+    showFailToast(error.message || '读取导入包失败')
+    router.replace('/data-share')
+  } finally {
+    loading.value = false
+  }
+}
+
+function choosePlan(plan) {
+  targetPlanId.value = plan.id
+  pickerVisible.value = false
+}
+
+async function commitImport() {
+  if (!preview.value || importing.value) return
+  if (isRecipe.value && !targetPlanId.value) {
+    showFailToast('请选择目标方案')
+    return
+  }
+  importing.value = true
+  try {
+    const importType = preview.value.type
+    const result = await store.commitImport(preview.value.previewToken, isRecipe.value ? targetPlanId.value : 0)
+    if (importType === 'recipe') {
+      showSuccessToast('菜谱已导入')
+      router.replace(`/recipe/${result.recipeId}`)
+    } else if (importType === 'plan') {
+      showSuccessToast('方案已导入')
+      router.replace('/')
+    } else {
+      importResult.value = result
+    }
+  } catch (error) {
+    showFailToast(error.message || '导入失败')
+  } finally {
+    importing.value = false
+  }
+}
+
+async function cancelPreview() {
+  try {
+    await store.discardImportPreview(preview.value?.previewToken)
+  } finally {
+    router.replace('/data-share')
+  }
+}
+
+function enterImportedPlan() {
+  if (importResult.value?.planId) store.selectPlan(importResult.value.planId).finally(() => router.replace('/'))
+}
+
+onBeforeRouteLeave(async () => {
+  if (!importResult.value && preview.value) {
+    await store.discardImportPreview(preview.value.previewToken)
+  }
+})
+
+onMounted(loadPreview)
+</script>
+
+<template>
+  <section class="page import-preview-page">
+    <van-nav-bar title="导入预览" left-text="取消" left-arrow @click-left="cancelPreview" />
+    <van-loading v-if="loading" class="page-loading" vertical>正在校验导入包</van-loading>
+    <template v-else-if="importResult">
+      <section class="preview-card result-card">
+        <van-icon name="success" size="34" />
+        <h1>迁移导入完成</h1>
+        <p>已导入 {{ importResult.importedPlanCount }} 个方案和 {{ importResult.importedRecipeCount }} 道菜谱。</p>
+        <van-button block type="primary" @click="enterImportedPlan">进入导入方案</van-button>
+      </section>
+    </template>
+    <template v-else-if="preview">
+      <section class="preview-card">
+        <span class="type-badge">{{ typeLabel }}</span>
+        <h1>准备导入</h1>
+        <p>导出时间：{{ formatDate(preview.exportedAt) }}</p>
+        <div class="stats-grid">
+          <span><strong>{{ preview.stats?.planCount || 0 }}</strong>方案</span>
+          <span><strong>{{ preview.stats?.categoryCount || 0 }}</strong>分类</span>
+          <span><strong>{{ preview.stats?.recipeCount || 0 }}</strong>菜谱</span>
+          <span><strong>{{ preview.stats?.imageCount || 0 }}</strong>图片</span>
+        </div>
+      </section>
+
+      <section v-if="isRecipe" class="preview-card target-card">
+        <h2>导入目标方案</h2>
+        <van-cell :title="targetPlanName" is-link @click="pickerVisible = true" />
+      </section>
+
+      <section class="preview-card">
+        <h2>菜谱预览</h2>
+        <p v-if="!preview.recipeTitles?.length" class="empty-copy">包内没有可显示的菜谱标题</p>
+        <van-cell v-for="title in preview.recipeTitles" :key="title" :title="title" icon="notes-o" />
+      </section>
+
+      <footer class="import-actions safe-area-bottom">
+        <van-button block type="primary" :loading="importing" @click="commitImport">确认导入</van-button>
+      </footer>
+    </template>
+
+    <van-popup v-model:show="pickerVisible" position="bottom" round>
+      <section class="plan-picker safe-area-bottom">
+        <h2>选择目标方案</h2>
+        <van-cell v-for="plan in store.state.plans" :key="plan.id" :title="plan.name" :value="targetPlanId === plan.id ? '已选择' : ''" is-link @click="choosePlan(plan)" />
+      </section>
+    </van-popup>
+  </section>
+</template>
+
+<style scoped>
+.import-preview-page { padding-bottom: 92px; }
+.preview-card { margin: 16px 20px; padding: 16px; border: 1px solid var(--hairline-border); border-radius: 14px; background: var(--card-background); box-shadow: var(--card-shadow); }
+.preview-card h1 { margin: 12px 0 4px; color: var(--text-primary); font-size: 22px; }
+.preview-card h2 { margin: 0 0 10px; color: var(--text-primary); font-size: 17px; }
+.preview-card p { margin: 7px 0; color: var(--text-secondary); font-size: 14px; line-height: 1.6; }
+.type-badge { display: inline-block; padding: 4px 9px; border-radius: 12px; background: var(--wood-soft); color: #9a714c; font-size: 12px; }
+.stats-grid { display: grid; grid-template-columns: repeat(4, 1fr); margin-top: 16px; border-top: 1px solid var(--hairline-border); padding-top: 13px; text-align: center; color: var(--text-secondary); font-size: 12px; }
+.stats-grid strong { display: block; margin-bottom: 3px; color: var(--brand-color); font-size: 20px; }
+.target-card :deep(.van-cell) { padding: 8px 0; }
+.preview-card :deep(.van-cell) { padding: 12px 0; }
+.empty-copy { margin-bottom: 0; }
+.import-actions { position: fixed; right: 0; bottom: 0; left: 0; z-index: 3; padding: 14px 20px max(20px, calc(env(safe-area-inset-bottom) + 12px)); border-top: 1px solid var(--hairline-border); background: var(--card-background); }
+.import-actions :deep(.van-button), .result-card :deep(.van-button) { height: 44px; border-radius: 22px; }
+.result-card { margin-top: 48px; text-align: center; }
+.result-card > .van-icon { color: var(--brand-color); }
+.plan-picker { padding: 20px 0 0; }
+.plan-picker h2 { margin: 0 20px 12px; color: var(--text-primary); font-size: 18px; }
 </style>
 
 
@@ -4079,7 +6082,7 @@ async function deletePlan(plan) {
 }
 
 .page-actions {
-  margin: 22px 20px 0;
+  margin: 24px 20px 28px;
 }
 
 .page-actions :deep(.van-button) {
@@ -4092,7 +6095,7 @@ async function deletePlan(plan) {
 ===== D:\work\codex_data\my\my-food\frontend\src\views\RecipeDetailPage.vue =====
 <script setup>
 import { computed, onMounted, ref } from 'vue'
-import { showConfirmDialog, showFailToast, showSuccessToast } from 'vant'
+import { showConfirmDialog, showDialog, showFailToast, showSuccessToast } from 'vant'
 import { useRoute, useRouter } from 'vue-router'
 import { imageUrl } from '../utils/bridge'
 import { useAppStore } from '../stores/app'
@@ -4102,6 +6105,10 @@ const router = useRouter()
 const store = useAppStore()
 const loading = ref(true)
 const deleting = ref(false)
+const shareSheetVisible = ref(false)
+const qrVisible = ref(false)
+const qrLoading = ref(false)
+const qrResult = ref(null)
 const detail = ref(null)
 const difficultyLabels = ['简单', '较易', '普通', '较难', '困难']
 
@@ -4185,6 +6192,40 @@ async function startCooking() {
   }
 }
 
+function shareRecipe() {
+  shareSheetVisible.value = true
+}
+
+async function exportRecipePackage() {
+  if (!recipe.value) return
+  shareSheetVisible.value = false
+  try {
+    await store.exportRecipe(recipe.value.id)
+    showSuccessToast('已打开系统分享面板')
+  } catch (error) {
+    showFailToast(error.message || '分享失败')
+  }
+}
+
+async function generateRecipeQrCode() {
+  qrResult.value = null
+  if (!recipe.value || qrLoading.value) return
+  shareSheetVisible.value = false
+  qrLoading.value = true
+  try {
+    qrResult.value = await store.generateRecipeQrCode(recipe.value.id)
+    qrVisible.value = true
+  } catch (error) {
+    await showDialog({
+      title: '无法生成二维码',
+      message: error.message || '二维码生成失败，请使用 .myrecipe 文件分享。',
+      confirmButtonText: '知道了'
+    })
+  } finally {
+    qrLoading.value = false
+  }
+}
+
 onMounted(load)
 </script>
 
@@ -4240,16 +6281,30 @@ onMounted(load)
     <footer v-if="recipe" class="recipe-actions safe-area-bottom">
       <van-button block type="primary" @click="startCooking">{{ isCookingThisRecipe ? '继续制作' : '开始制作' }}</van-button>
       <div class="secondary-actions">
+        <van-button plain type="primary" @click="shareRecipe">分享</van-button>
         <van-button plain type="primary" :disabled="isCookingThisRecipe" @click="router.push(`/recipe/${recipe.id}/edit`)">编辑</van-button>
         <van-button plain type="danger" :loading="deleting" :disabled="isCookingThisRecipe" @click="deleteRecipe">删除</van-button>
       </div>
     </footer>
+    <van-action-sheet v-model:show="shareSheetVisible" title="分享菜谱" cancel-text="取消">
+      <section class="share-options">
+        <van-button block type="primary" @click="exportRecipePackage">导出 .myrecipe 文件分享</van-button>
+        <van-button block plain type="primary" :loading="qrLoading" @click="generateRecipeQrCode">生成纯文本二维码</van-button>
+      </section>
+    </van-action-sheet>
+    <van-popup v-model:show="qrVisible" round>
+      <section class="qr-card">
+        <h2>{{ qrResult?.title || recipe.title }}</h2>
+        <img v-if="qrResult?.dataUrl" :src="qrResult.dataUrl" alt="菜谱二维码">
+        <p>不含图片，扫一扫即可导入</p>
+      </section>
+    </van-popup>
   </section>
 </template>
 
 <style scoped>
 .recipe-detail-page {
-  padding-bottom: 148px;
+  padding-bottom: 168px;
 }
 
 .hero-media {
@@ -4407,14 +6462,14 @@ onMounted(load)
   bottom: 0;
   left: 0;
   z-index: 2;
-  padding: 12px 20px 0;
+  padding: 14px 20px max(20px, calc(env(safe-area-inset-bottom) + 12px));
   border-top: 1px solid var(--hairline-border);
   background: var(--card-background);
 }
 
 .secondary-actions {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, 1fr);
   gap: 10px;
   margin-top: 10px;
 }
@@ -4425,9 +6480,42 @@ onMounted(load)
 }
 
 .recipe-actions :deep(.van-button--primary) {
+  color: #ffffff;
   background: var(--brand-color);
   border-color: var(--brand-color);
 }
+
+.recipe-actions :deep(.van-button--primary .van-button__text) {
+  color: #ffffff;
+}
+
+.recipe-actions :deep(.van-button--plain) {
+  background: #ffffff;
+}
+
+.recipe-actions :deep(.van-button--primary.van-button--plain) {
+  color: var(--brand-color);
+  border-color: var(--brand-color);
+}
+
+.recipe-actions :deep(.van-button--danger.van-button--plain) {
+  color: #c85a53;
+  border-color: #c85a53;
+}
+
+.recipe-actions :deep(.van-button__text) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: inherit;
+}
+
+.share-options { padding: 12px 20px max(20px, env(safe-area-inset-bottom)); }
+.share-options :deep(.van-button) { margin-top: 10px; min-height: 42px; border-radius: 21px; }
+.qr-card { width: min(78vw, 340px); padding: 24px 20px max(24px, env(safe-area-inset-bottom)); text-align: center; }
+.qr-card h2 { margin: 0 0 16px; color: var(--text-primary); font-size: 18px; }
+.qr-card img { display: block; width: 100%; aspect-ratio: 1; border: 1px solid var(--hairline-border); border-radius: 10px; object-fit: contain; }
+.qr-card p { margin: 14px 0 0; color: var(--text-secondary); font-size: 14px; }
 </style>
 
 
@@ -4809,7 +6897,7 @@ onMounted(load)
 
 <style scoped>
 .recipe-edit-page {
-  padding-bottom: 96px;
+  padding-bottom: 112px;
 }
 
 .save-button {
@@ -4974,7 +7062,7 @@ onMounted(load)
   bottom: 0;
   left: 0;
   z-index: 3;
-  padding: 12px 20px 0;
+  padding: 14px 20px max(20px, calc(env(safe-area-inset-bottom) + 12px));
   border-top: 1px solid var(--hairline-border);
   background: var(--card-background);
 }
