@@ -1,39 +1,50 @@
 version: "1.0"
-name: 构建测试APK
-displayName: 构建测试APK
-
-stages:
-- name: 构建
-  displayName: 构建测试 APK
-  strategy: naturally
-  trigger: auto
-  steps:
-  - step: build@android
-    name: android-build
-    displayName: 构建蓝味食笺
-    jdkVersion: "17"
-    gradleVersion: "8.7"
-    buildToolsVersion: 35.0.1
-    ndkVersion: 28.2.13676358
-    commands:
-    - npm --prefix frontend ci
-    - npm run build:web
-    - gradle --no-daemon -p android assembleDebug
-    artifacts:
-    - name: DEBUG_APK
-      path:
-      - ./android/app/build/outputs/apk/debug
-      type: .tar.gz
-    caches:
-    - "~/.gradle/caches"
-    strategy:
-      retry: "0"
-      resource:
-        cpu: "2"
-        memory: "4"
+name: build-debug-apk
+displayName: 构建测试APK（蓝味食笺）
 
 triggers:
   trigger: manual
+
+stages:
+  - name: build_stage
+    displayName: 编译前端并打包APK
+    strategy: naturally
+    trigger: auto
+    steps:
+      - step: build@nodejs
+        name: build-web
+        displayName: 1. 编译Vue前端资源
+        nodeVersion: "16.20.0"
+        commands:
+          - npm --prefix frontend install
+          - npm run build:web
+        artifacts:
+          - name: WEB_ASSETS
+            path:
+              - ./android/app/src/main/assets/web
+
+      - step: build@android
+        name: android-build
+        displayName: 2. 构建蓝味食笺APK
+        jdkVersion: "8"
+        gradleVersion: "6.7.1"
+        buildToolsVersion: "30.0.3"
+        dependsOn: build-web
+        commands:
+          - cd android
+          - chmod +x ./gradlew
+          - ./gradlew --no-daemon assembleDebug
+        artifacts:
+          - name: DEBUG_APK
+            path:
+              - ./android/app/build/outputs/apk/debug/app-debug.apk
+        caches:
+          - "~/.gradle/caches"
+        strategy:
+          retry: "0"
+          resource:
+            cpu: "2"
+            memory: "4"
 
 notify: []
 
