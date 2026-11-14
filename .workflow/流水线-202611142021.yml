@@ -1,0 +1,68 @@
+version: "1.0"
+name: build-debug-apk
+displayName: 快速构建APK（蓝味食笺）
+
+triggers:
+  trigger: manual
+
+stages:
+  - name: build_stage
+    displayName: 编译前端并打包APK
+    strategy: naturally
+    trigger: auto
+    steps:
+      - step: build@nodejs
+        name: build-all
+        displayName: 1. 编译前端并构建蓝味食笺APK
+        nodeVersion: "20.10.0"
+        commands:
+          # 1. 编译 Vue 前端（利用缓存加速）
+          - npm config set registry https://registry.npmmirror.com
+          - npm --prefix frontend install
+          - npm run build:web
+
+          # 2. 精简安装 JDK 17（--no-install-recommends 跳过无用桌面依赖，15秒完成）
+          - mkdir -p /usr/share/man/man1
+          - apt-get update && apt-get install -y --no-install-recommends openjdk-17-jdk-headless wget unzip
+          - export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+
+          # 3. 仅在缓存不存在时下载 Android SDK（后续构建自动跳过）
+          - export ANDROID_HOME=/opt/android-sdk
+          - |
+            if [ ! -d "$ANDROID_HOME/platforms/android-34" ]; then
+              mkdir -p $ANDROID_HOME/cmdline-tools
+              wget -q https://dl.google.com/android/repository/commandlinetools-linux-9477386_latest.zip -O /tmp/tools.zip
+              unzip -q /tmp/tools.zip -d $ANDROID_HOME/cmdline-tools
+              mv $ANDROID_HOME/cmdline-tools/cmdline-tools $ANDROID_HOME/cmdline-tools/latest
+              yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+            fi
+
+          # 4. 仅在缓存不存在时下载 Gradle 8.7（后续构建自动跳过）
+          - |
+            if [ ! -d "/opt/gradle-8.7" ]; then
+              wget -q https://mirrors.cloud.tencent.com/gradle/gradle-8.7-bin.zip -O /tmp/gradle.zip
+              unzip -q /tmp/gradle.zip -d /opt/
+            fi
+          - export PATH=$PATH:/opt/gradle-8.7/bin
+
+          # 5. 编译打包 APK
+          - cd android && gradle --no-daemon assembleDebug
+        artifacts:
+          - name: DEBUG_APK
+            path:
+              - ./android/app/build/outputs/apk/debug/app-debug.apk
+        caches:
+          - "~/.gradle/caches"
+          - "~/.npm"
+          - "/opt/android-sdk"
+          - "/opt/gradle-8.7"
+        strategy:
+          retry: "0"
+          resource:
+            cpu: "2"
+            memory: "4"
+
+notify: []
+
+strategy:
+  blocking: true
