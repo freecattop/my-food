@@ -26,10 +26,11 @@ stages:
           - apt-get update && apt-get install -y --no-install-recommends openjdk-17-jdk-headless wget unzip
           - export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
 
-          # 3. 仅在缓存不存在时下载 Android SDK（后续构建自动跳过）
+          # 3. 精准检测 sdkmanager 可执行文件是否存在，缺失则清理重装
           - export ANDROID_HOME=/opt/android-sdk
           - |
-            if [ ! -d "$ANDROID_HOME/platforms/android-34" ]; then
+            if [ ! -f "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ] || [ ! -d "$ANDROID_HOME/platforms/android-34" ]; then
+              rm -rf $ANDROID_HOME
               mkdir -p $ANDROID_HOME/cmdline-tools
               wget -q https://dl.google.com/android/repository/commandlinetools-linux-9477386_latest.zip -O /tmp/tools.zip
               unzip -q /tmp/tools.zip -d $ANDROID_HOME/cmdline-tools
@@ -37,9 +38,10 @@ stages:
               yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0"
             fi
 
-          # 4. 仅在缓存不存在时下载 Gradle 8.7（后续构建自动跳过）
+          # 4. 精准检测 gradle 可执行文件是否存在，缺失则清理重装
           - |
-            if [ ! -d "/opt/gradle-8.7" ]; then
+            if [ ! -f "/opt/gradle-8.7/bin/gradle" ]; then
+              rm -rf /opt/gradle-8.7
               wget -q https://mirrors.cloud.tencent.com/gradle/gradle-8.7-bin.zip -O /tmp/gradle.zip
               unzip -q /tmp/gradle.zip -d /opt/
             fi
