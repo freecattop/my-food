@@ -1,0 +1,1568 @@
+﻿
+===== D:\work\codex_data\my\my-food\android\app\src\main\java\com\freecat\myrecipe\bridge\AndroidBridge.java =====
+package com.freecat.myrecipe.bridge;
+
+import android.webkit.JavascriptInterface;
+import android.webkit.WebView;
+
+import com.freecat.myrecipe.data.PlanRepository;
+import com.google.gson.Gson;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+public class AndroidBridge {
+    private final WebView webView;
+    private final PlanRepository repository;
+    private final Gson gson;
+    private final ExecutorService executor;
+
+    public AndroidBridge(WebView webView, PlanRepository repository) {
+        this.webView = webView;
+        this.repository = repository;
+        this.gson = new Gson();
+        this.executor = Executors.newSingleThreadExecutor();
+    }
+
+    @JavascriptInterface
+    public void getBootstrapState(String ignoredRequestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                return repository.getBootstrapState();
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void createPlan(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                return repository.createPlan(requiredString(requestJson, "name"));
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void renamePlan(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                repository.renamePlan(requiredLong(requestJson, "planId"), requiredString(requestJson, "name"));
+                return repository.getBootstrapState();
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void selectPlan(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                repository.selectPlan(requiredLong(requestJson, "planId"));
+                return repository.getBootstrapState();
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void deletePlan(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                repository.deletePlan(requiredLong(requestJson, "planId"));
+                return repository.getBootstrapState();
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void clearPlan(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                repository.clearPlan(requiredLong(requestJson, "planId"));
+                return repository.getBootstrapState();
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void createCategory(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                return repository.createCategory(requiredLong(requestJson, "planId"), requiredString(requestJson, "name"));
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void renameCategory(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                repository.renameCategory(requiredLong(requestJson, "categoryId"), requiredString(requestJson, "name"));
+                return repository.getBootstrapState();
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void deleteCategory(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                repository.deleteCategory(requiredLong(requestJson, "categoryId"));
+                return repository.getBootstrapState();
+            }
+        });
+    }
+
+    public void close() {
+        executor.shutdownNow();
+    }
+
+    private void execute(final String callbackId, final BridgeWork work) {
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    deliver(callbackId, true, work.run());
+                } catch (Exception exception) {
+                    deliver(callbackId, false, exception.getMessage() == null ? "鎿嶄綔澶辫触" : exception.getMessage());
+                }
+            }
+        });
+    }
+
+    private void deliver(final String callbackId, final boolean success, final Object data) {
+        final JsonObject payload = new JsonObject();
+        payload.addProperty("success", success);
+        payload.add("data", gson.toJsonTree(data));
+        final String script = "window.AndroidBridgeClient&&window.AndroidBridgeClient.resolve("
+                + gson.toJson(callbackId) + "," + gson.toJson(payload) + ");";
+        webView.post(new Runnable() {
+            @Override
+            public void run() {
+                webView.evaluateJavascript(script, null);
+            }
+        });
+    }
+
+    private JsonObject request(String requestJson) {
+        try {
+            return JsonParser.parseString(requestJson).getAsJsonObject();
+        } catch (Exception exception) {
+            throw new IllegalArgumentException("璇锋眰鍙傛暟鏃犳晥");
+        }
+    }
+
+    private String requiredString(String requestJson, String key) {
+        JsonObject request = request(requestJson);
+        if (!request.has(key) || request.get(key).isJsonNull()) {
+            throw new IllegalArgumentException("缂哄皯" + key);
+        }
+        return request.get(key).getAsString();
+    }
+
+    private long requiredLong(String requestJson, String key) {
+        JsonObject request = request(requestJson);
+        if (!request.has(key) || request.get(key).isJsonNull()) {
+            throw new IllegalArgumentException("缂哄皯" + key);
+        }
+        return request.get(key).getAsLong();
+    }
+
+    private interface BridgeWork {
+        Object run();
+    }
+}
+
+
+===== D:\work\codex_data\my\my-food\android\app\src\main\java\com\freecat\myrecipe\data\PlanRepository.java =====
+package com.freecat.myrecipe.data;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+
+import androidx.room.Transaction;
+
+import com.freecat.myrecipe.db.AppDatabase;
+import com.freecat.myrecipe.db.entity.Category;
+import com.freecat.myrecipe.db.entity.Plan;
+import com.freecat.myrecipe.db.entity.Recipe;
+
+import java.util.List;
+
+public class PlanRepository {
+    public static final String UNCATEGORIZED_NAME = "鏈垎绫?;
+    private static final String PREFERENCES = "blue_flavor_recipe";
+    private static final String SELECTED_PLAN_ID = "selected_plan_id";
+    private static final String[] DEFAULT_CATEGORY_NAMES = {
+            UNCATEGORIZED_NAME, "瀹跺父灏忕倰", "姹ょ竟鐓蹭粩", "鐑樼剻鐢滅偣", "鍑忚剛杞婚"
+    };
+
+    private final AppDatabase database;
+    private final SharedPreferences preferences;
+
+    public PlanRepository(Context context) {
+        database = AppDatabase.getInstance(context);
+        preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE);
+    }
+
+    public BootstrapState getBootstrapState() {
+        ensureInitialPlan();
+        long selectedPlanId = getSelectedPlanId();
+        List<Plan> plans = database.planDao().list();
+        Plan selectedPlan = database.planDao().findById(selectedPlanId);
+        if (selectedPlan == null && !plans.isEmpty()) {
+            selectedPlan = plans.get(0);
+            selectPlan(selectedPlan.id);
+        }
+        BootstrapState state = new BootstrapState();
+        state.plans = plans;
+        state.selectedPlanId = selectedPlan == null ? 0L : selectedPlan.id;
+        state.categories = selectedPlan == null ? java.util.Collections.<Category>emptyList()
+                : database.categoryDao().listByPlan(selectedPlan.id);
+        state.recipes = selectedPlan == null ? java.util.Collections.<Recipe>emptyList()
+                : database.recipeDao().listByPlan(selectedPlan.id);
+        return state;
+    }
+
+    public Plan createPlan(String name) {
+        final String normalizedName = requiredText(name, 30, "鏂规鍚嶇О");
+        return database.runInTransaction(() -> {
+            if (database.planDao().findByName(normalizedName) != null) {
+                throw new IllegalArgumentException("鏂规鍚嶇О宸插瓨鍦?);
+            }
+            long now = System.currentTimeMillis();
+            Plan plan = new Plan();
+            plan.name = normalizedName;
+            plan.createdAt = now;
+            plan.updatedAt = now;
+            plan.lastOpenedAt = now;
+            plan.id = database.planDao().insert(plan);
+            createDefaultCategories(plan.id);
+            return plan;
+        });
+    }
+
+    public void renamePlan(long planId, String name) {
+        final String normalizedName = requiredText(name, 30, "鏂规鍚嶇О");
+        database.runInTransaction(() -> {
+            Plan plan = requiredPlan(planId);
+            Plan sameNamePlan = database.planDao().findByName(normalizedName);
+            if (sameNamePlan != null && sameNamePlan.id != plan.id) {
+                throw new IllegalArgumentException("鏂规鍚嶇О宸插瓨鍦?);
+            }
+            plan.name = normalizedName;
+            plan.updatedAt = System.currentTimeMillis();
+            database.planDao().update(plan);
+        });
+    }
+
+    public void selectPlan(long planId) {
+        Plan plan = requiredPlan(planId);
+        long now = System.currentTimeMillis();
+        database.planDao().markOpened(plan.id, now);
+        preferences.edit().putLong(SELECTED_PLAN_ID, plan.id).apply();
+    }
+
+    public void deletePlan(long planId) {
+        database.runInTransaction(() -> {
+            if (database.planDao().count() <= 1) {
+                throw new IllegalArgumentException("鑷冲皯淇濈暀涓€涓柟妗?);
+            }
+            Plan plan = requiredPlan(planId);
+            database.planDao().delete(plan);
+            if (getSelectedPlanId() == planId) {
+                List<Plan> remainingPlans = database.planDao().list();
+                if (!remainingPlans.isEmpty()) {
+                    selectPlan(remainingPlans.get(0).id);
+                }
+            }
+        });
+    }
+
+    public void clearPlan(long planId) {
+        database.runInTransaction(() -> {
+            requiredPlan(planId);
+            database.recipeDao().deleteByPlan(planId);
+        });
+    }
+
+    public Category createCategory(long planId, String name) {
+        final String normalizedName = requiredText(name, 30, "鍒嗙被鍚嶇О");
+        return database.runInTransaction(() -> {
+            requiredPlan(planId);
+            if (database.categoryDao().findByName(planId, normalizedName) != null) {
+                throw new IllegalArgumentException("鍒嗙被鍚嶇О宸插瓨鍦?);
+            }
+            Category category = new Category();
+            category.planId = planId;
+            category.name = normalizedName;
+            category.system = false;
+            category.sortOrder = database.categoryDao().countByPlan(planId);
+            category.id = database.categoryDao().insert(category);
+            return category;
+        });
+    }
+
+    public void renameCategory(long categoryId, String name) {
+        final String normalizedName = requiredText(name, 30, "鍒嗙被鍚嶇О");
+        database.runInTransaction(() -> {
+            Category category = requiredCategory(categoryId);
+            if (category.system) {
+                throw new IllegalArgumentException("鏈垎绫讳笉鍙噸鍛藉悕");
+            }
+            Category sameNameCategory = database.categoryDao().findByName(category.planId, normalizedName);
+            if (sameNameCategory != null && sameNameCategory.id != category.id) {
+                throw new IllegalArgumentException("鍒嗙被鍚嶇О宸插瓨鍦?);
+            }
+            category.name = normalizedName;
+            database.categoryDao().update(category);
+        });
+    }
+
+    public void deleteCategory(long categoryId) {
+        database.runInTransaction(() -> {
+            Category category = requiredCategory(categoryId);
+            if (category.system) {
+                throw new IllegalArgumentException("鏈垎绫讳笉鍙垹闄?);
+            }
+            Category uncategorized = database.categoryDao().findSystemCategory(category.planId);
+            if (uncategorized == null) {
+                throw new IllegalStateException("鏈壘鍒版湭鍒嗙被");
+            }
+            database.recipeDao().moveCategoryRecipes(category.id, uncategorized.id, System.currentTimeMillis());
+            database.categoryDao().delete(category);
+        });
+    }
+
+    public int getPlanRecipeCount(long planId) {
+        requiredPlan(planId);
+        return database.recipeDao().countByPlan(planId);
+    }
+
+    public int getCategoryRecipeCount(long categoryId) {
+        requiredCategory(categoryId);
+        return database.recipeDao().countByCategory(categoryId);
+    }
+
+    private void ensureInitialPlan() {
+        if (database.planDao().count() == 0) {
+            Plan initialPlan = createPlan("鏂规涓€");
+            preferences.edit().putLong(SELECTED_PLAN_ID, initialPlan.id).apply();
+        }
+    }
+
+    private void createDefaultCategories(long planId) {
+        for (int i = 0; i < DEFAULT_CATEGORY_NAMES.length; i++) {
+            Category category = new Category();
+            category.planId = planId;
+            category.name = DEFAULT_CATEGORY_NAMES[i];
+            category.system = i == 0;
+            category.sortOrder = i;
+            database.categoryDao().insert(category);
+        }
+    }
+
+    private long getSelectedPlanId() {
+        return preferences.getLong(SELECTED_PLAN_ID, 0L);
+    }
+
+    private Plan requiredPlan(long planId) {
+        Plan plan = database.planDao().findById(planId);
+        if (plan == null) {
+            throw new IllegalArgumentException("鏂规涓嶅瓨鍦?);
+        }
+        return plan;
+    }
+
+    private Category requiredCategory(long categoryId) {
+        Category category = database.categoryDao().findById(categoryId);
+        if (category == null) {
+            throw new IllegalArgumentException("鍒嗙被涓嶅瓨鍦?);
+        }
+        return category;
+    }
+
+    private String requiredText(String value, int maxLength, String fieldName) {
+        String normalizedValue = value == null ? "" : value.trim();
+        if (normalizedValue.length() == 0) {
+            throw new IllegalArgumentException(fieldName + "涓嶈兘涓虹┖");
+        }
+        if (normalizedValue.length() > maxLength) {
+            throw new IllegalArgumentException(fieldName + "涓嶈兘瓒呰繃" + maxLength + "瀛?);
+        }
+        return normalizedValue;
+    }
+
+    public static class BootstrapState {
+        public List<Plan> plans;
+        public long selectedPlanId;
+        public List<Category> categories;
+        public List<Recipe> recipes;
+    }
+}
+
+===== D:\work\codex_data\my\my-food\android\app\src\main\java\com\freecat\myrecipe\db\dao\CategoryDao.java =====
+package com.freecat.myrecipe.db.dao;
+
+import androidx.room.Dao;
+import androidx.room.Delete;
+import androidx.room.Insert;
+import androidx.room.Query;
+import androidx.room.Update;
+
+import com.freecat.myrecipe.db.entity.Category;
+
+import java.util.List;
+
+@Dao
+public interface CategoryDao {
+    @Insert
+    long insert(Category category);
+
+    @Update
+    void update(Category category);
+
+    @Delete
+    void delete(Category category);
+
+    @Query("SELECT * FROM categories WHERE planId = :planId ORDER BY system DESC, sortOrder ASC, id ASC")
+    List<Category> listByPlan(long planId);
+
+    @Query("SELECT * FROM categories WHERE planId = :planId AND name = :name LIMIT 1")
+    Category findByName(long planId, String name);
+
+    @Query("SELECT * FROM categories WHERE id = :id LIMIT 1")
+    Category findById(long id);
+
+    @Query("SELECT * FROM categories WHERE planId = :planId AND system = 1 LIMIT 1")
+    Category findSystemCategory(long planId);
+
+    @Query("SELECT COUNT(*) FROM categories WHERE planId = :planId")
+    int countByPlan(long planId);
+}
+
+===== D:\work\codex_data\my\my-food\android\app\src\main\java\com\freecat\myrecipe\db\dao\PlanDao.java =====
+package com.freecat.myrecipe.db.dao;
+
+import androidx.room.Dao;
+import androidx.room.Delete;
+import androidx.room.Insert;
+import androidx.room.Query;
+import androidx.room.Update;
+
+import com.freecat.myrecipe.db.entity.Plan;
+
+import java.util.List;
+
+@Dao
+public interface PlanDao {
+    @Insert
+    long insert(Plan plan);
+
+    @Update
+    void update(Plan plan);
+
+    @Delete
+    void delete(Plan plan);
+
+    @Query("SELECT * FROM plans ORDER BY lastOpenedAt DESC, createdAt DESC")
+    List<Plan> list();
+
+    @Query("SELECT * FROM plans WHERE id = :id LIMIT 1")
+    Plan findById(long id);
+
+    @Query("SELECT * FROM plans WHERE name = :name LIMIT 1")
+    Plan findByName(String name);
+
+    @Query("SELECT COUNT(*) FROM plans")
+    int count();
+
+    @Query("UPDATE plans SET lastOpenedAt = :openedAt, updatedAt = :openedAt WHERE id = :id")
+    void markOpened(long id, long openedAt);
+}
+
+===== D:\work\codex_data\my\my-food\android\app\src\main\java\com\freecat\myrecipe\db\dao\RecipeDao.java =====
+package com.freecat.myrecipe.db.dao;
+
+import androidx.room.Dao;
+import androidx.room.Insert;
+import androidx.room.Query;
+
+import com.freecat.myrecipe.db.entity.Recipe;
+
+import java.util.List;
+
+@Dao
+public interface RecipeDao {
+    @Insert
+    long insert(Recipe recipe);
+
+    @Query("SELECT COUNT(*) FROM recipes WHERE planId = :planId")
+    int countByPlan(long planId);
+
+    @Query("SELECT COUNT(*) FROM recipes WHERE categoryId = :categoryId")
+    int countByCategory(long categoryId);
+
+    @Query("UPDATE recipes SET categoryId = :targetCategoryId, updatedAt = :updatedAt WHERE categoryId = :sourceCategoryId")
+    void moveCategoryRecipes(long sourceCategoryId, long targetCategoryId, long updatedAt);
+
+    @Query("SELECT * FROM recipes WHERE planId = :planId ORDER BY updatedAt DESC")
+    List<Recipe> listByPlan(long planId);
+
+    @Query("DELETE FROM recipes WHERE planId = :planId")
+    void deleteByPlan(long planId);
+}
+
+===== D:\work\codex_data\my\my-food\android\app\src\main\java\com\freecat\myrecipe\db\entity\ActiveTimer.java =====
+package com.freecat.myrecipe.db.entity;
+
+import androidx.room.Entity;
+import androidx.room.PrimaryKey;
+
+@Entity(tableName = "active_timers")
+public class ActiveTimer {
+    @PrimaryKey
+    public int id = 1;
+    public long recipeId;
+    public Long stepId;
+    public String label;
+    public long endsAt;
+    public long remainingWhenPaused;
+    public String status;
+}
+
+===== D:\work\codex_data\my\my-food\android\app\src\main\java\com\freecat\myrecipe\db\entity\Category.java =====
+package com.freecat.myrecipe.db.entity;
+
+import androidx.room.Entity;
+import androidx.room.ForeignKey;
+import androidx.room.Index;
+import androidx.room.PrimaryKey;
+
+@Entity(
+        tableName = "categories",
+        foreignKeys = @ForeignKey(
+                entity = Plan.class,
+                parentColumns = "id",
+                childColumns = "planId",
+                onDelete = ForeignKey.CASCADE),
+        indices = {@Index(value = {"planId", "name"}, unique = true)})
+public class Category {
+    @PrimaryKey(autoGenerate = true)
+    public long id;
+    public long planId;
+    public String name;
+    public boolean system;
+    public int sortOrder;
+}
+
+===== D:\work\codex_data\my\my-food\android\app\src\main\java\com\freecat\myrecipe\db\entity\CookingSession.java =====
+package com.freecat.myrecipe.db.entity;
+
+import androidx.room.Entity;
+import androidx.room.PrimaryKey;
+
+@Entity(tableName = "cooking_sessions")
+public class CookingSession {
+    @PrimaryKey
+    public int id = 1;
+    public long recipeId;
+    public String checkedIngredientIdsJson;
+    public String completedStepIdsJson;
+    public long startedAt;
+    public String status;
+}
+
+===== D:\work\codex_data\my\my-food\android\app\src\main\java\com\freecat\myrecipe\db\entity\Ingredient.java =====
+package com.freecat.myrecipe.db.entity;
+
+import androidx.room.Entity;
+import androidx.room.ForeignKey;
+import androidx.room.Index;
+import androidx.room.PrimaryKey;
+
+@Entity(
+        tableName = "ingredients",
+        foreignKeys = @ForeignKey(entity = Recipe.class, parentColumns = "id", childColumns = "recipeId", onDelete = ForeignKey.CASCADE),
+        indices = {@Index("recipeId")})
+public class Ingredient {
+    @PrimaryKey(autoGenerate = true)
+    public long id;
+    public long recipeId;
+    public String name;
+    public String amount;
+    public int sortOrder;
+}
+
+===== D:\work\codex_data\my\my-food\android\app\src\main\java\com\freecat\myrecipe\db\entity\Plan.java =====
+package com.freecat.myrecipe.db.entity;
+
+import androidx.room.Entity;
+import androidx.room.Index;
+import androidx.room.PrimaryKey;
+
+@Entity(tableName = "plans", indices = {@Index(value = {"name"}, unique = true)})
+public class Plan {
+    @PrimaryKey(autoGenerate = true)
+    public long id;
+    public String name;
+    public long lastOpenedAt;
+    public long createdAt;
+    public long updatedAt;
+}
+
+===== D:\work\codex_data\my\my-food\android\app\src\main\java\com\freecat\myrecipe\db\entity\Recipe.java =====
+package com.freecat.myrecipe.db.entity;
+
+import androidx.room.Entity;
+import androidx.room.ForeignKey;
+import androidx.room.Index;
+import androidx.room.PrimaryKey;
+
+@Entity(
+        tableName = "recipes",
+        foreignKeys = {
+                @ForeignKey(entity = Plan.class, parentColumns = "id", childColumns = "planId", onDelete = ForeignKey.CASCADE),
+                @ForeignKey(entity = Category.class, parentColumns = "id", childColumns = "categoryId", onDelete = ForeignKey.RESTRICT)
+        },
+        indices = {@Index("planId"), @Index("categoryId"), @Index("updatedAt")})
+public class Recipe {
+    @PrimaryKey(autoGenerate = true)
+    public long id;
+    public long planId;
+    public long categoryId;
+    public String title;
+    public String coverImage;
+    public Integer cookTime;
+    public int difficulty;
+    public String notes;
+    public long updatedAt;
+}
+
+===== D:\work\codex_data\my\my-food\android\app\src\main\java\com\freecat\myrecipe\db\entity\RecipeStep.java =====
+package com.freecat.myrecipe.db.entity;
+
+import androidx.room.Entity;
+import androidx.room.ForeignKey;
+import androidx.room.Index;
+import androidx.room.PrimaryKey;
+
+@Entity(
+        tableName = "recipe_steps",
+        foreignKeys = @ForeignKey(entity = Recipe.class, parentColumns = "id", childColumns = "recipeId", onDelete = ForeignKey.CASCADE),
+        indices = {@Index("recipeId")})
+public class RecipeStep {
+    @PrimaryKey(autoGenerate = true)
+    public long id;
+    public long recipeId;
+    public int stepNumber;
+    public String description;
+    public String stepImage;
+    public int timerSeconds;
+}
+
+===== D:\work\codex_data\my\my-food\android\app\src\main\java\com\freecat\myrecipe\db\AppDatabase.java =====
+package com.freecat.myrecipe.db;
+
+import android.content.Context;
+
+import androidx.room.Database;
+import androidx.room.Room;
+import androidx.room.RoomDatabase;
+
+import com.freecat.myrecipe.db.dao.CategoryDao;
+import com.freecat.myrecipe.db.dao.PlanDao;
+import com.freecat.myrecipe.db.dao.RecipeDao;
+import com.freecat.myrecipe.db.entity.ActiveTimer;
+import com.freecat.myrecipe.db.entity.Category;
+import com.freecat.myrecipe.db.entity.CookingSession;
+import com.freecat.myrecipe.db.entity.Ingredient;
+import com.freecat.myrecipe.db.entity.Plan;
+import com.freecat.myrecipe.db.entity.Recipe;
+import com.freecat.myrecipe.db.entity.RecipeStep;
+
+@Database(
+        entities = {Plan.class, Category.class, Recipe.class, Ingredient.class, RecipeStep.class, CookingSession.class, ActiveTimer.class},
+        version = 1,
+        exportSchema = true)
+public abstract class AppDatabase extends RoomDatabase {
+    private static volatile AppDatabase instance;
+
+    public abstract PlanDao planDao();
+
+    public abstract CategoryDao categoryDao();
+
+    public abstract RecipeDao recipeDao();
+
+    public static AppDatabase getInstance(Context context) {
+        if (instance == null) {
+            synchronized (AppDatabase.class) {
+                if (instance == null) {
+                    instance = Room.databaseBuilder(context.getApplicationContext(), AppDatabase.class, "blue_flavor_recipe.db")
+                            .build();
+                }
+            }
+        }
+        return instance;
+    }
+}
+
+
+===== D:\work\codex_data\my\my-food\android\app\src\main\java\com\freecat\myrecipe\MainActivity.java =====
+package com.freecat.myrecipe;
+
+import android.annotation.SuppressLint;
+import android.os.Bundle;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+
+import androidx.annotation.Nullable;
+import androidx.appcompat.app.AppCompatActivity;
+import androidx.webkit.WebViewAssetLoader;
+
+import com.freecat.myrecipe.bridge.AndroidBridge;
+import com.freecat.myrecipe.data.PlanRepository;
+
+import java.io.File;
+
+public class MainActivity extends AppCompatActivity {
+    private WebView webView;
+    private AndroidBridge androidBridge;
+
+    @Override
+    protected void onCreate(@Nullable Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        webView = new WebView(this);
+        setContentView(webView);
+        configureWebView();
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private void configureWebView() {
+        final WebViewAssetLoader assetLoader = new WebViewAssetLoader.Builder()
+                .addPathHandler("/assets/", new WebViewAssetLoader.AssetsPathHandler(this))
+                .addPathHandler("/images/", new WebViewAssetLoader.InternalStoragePathHandler(this, new File(getFilesDir(), "images")))
+                .build();
+        webView.getSettings().setJavaScriptEnabled(true);
+        webView.getSettings().setDomStorageEnabled(false);
+        webView.getSettings().setAllowFileAccess(false);
+        webView.getSettings().setAllowContentAccess(false);
+        webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                return assetLoader.shouldInterceptRequest(request.getUrl());
+            }
+        });
+        androidBridge = new AndroidBridge(webView, new PlanRepository(this));
+        webView.addJavascriptInterface(androidBridge, "AndroidBridge");
+        webView.loadUrl("https://appassets.androidplatform.net/assets/web/index.html");
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (androidBridge != null) {
+            androidBridge.close();
+        }
+        if (webView != null) {
+            webView.destroy();
+        }
+        super.onDestroy();
+    }
+}
+
+
+===== D:\work\codex_data\my\my-food\frontend\src\components\NameEditorPopup.vue =====
+<script setup>
+import { ref, watch } from 'vue'
+
+const props = defineProps({
+  show: Boolean,
+  title: { type: String, required: true },
+  initialValue: { type: String, default: '' },
+  placeholder: { type: String, default: '' }
+})
+
+const emit = defineEmits(['update:show', 'submit'])
+const value = ref('')
+
+watch(
+  () => props.show,
+  (visible) => {
+    if (visible) value.value = props.initialValue
+  },
+  { immediate: true }
+)
+
+function close() {
+  emit('update:show', false)
+}
+
+function submit() {
+  emit('submit', value.value)
+}
+</script>
+
+<template>
+  <van-popup :show="show" position="bottom" round @update:show="emit('update:show', $event)">
+    <section class="name-editor safe-area-bottom">
+      <h2>{{ title }}</h2>
+      <van-field v-model="value" :placeholder="placeholder" maxlength="30" clearable autofocus />
+      <div class="name-editor-actions">
+        <van-button plain type="default" @click="close">鍙栨秷</van-button>
+        <van-button type="primary" @click="submit">纭畾</van-button>
+      </div>
+    </section>
+  </van-popup>
+</template>
+
+<style scoped>
+.name-editor {
+  padding: 20px 20px 0;
+}
+
+h2 {
+  margin: 0 0 14px;
+  font-size: 18px;
+}
+
+.name-editor-actions {
+  display: flex;
+  gap: 12px;
+  margin-top: 18px;
+}
+
+.name-editor-actions .van-button {
+  flex: 1;
+}
+</style>
+
+===== D:\work\codex_data\my\my-food\frontend\src\router\index.js =====
+import { createRouter, createWebHashHistory } from 'vue-router'
+import HomePage from '../views/HomePage.vue'
+import PlanManagePage from '../views/PlanManagePage.vue'
+import CategoryManagePage from '../views/CategoryManagePage.vue'
+
+const router = createRouter({
+  history: createWebHashHistory(),
+  routes: [
+    { path: '/', name: 'home', component: HomePage },
+    { path: '/plans', name: 'plans', component: PlanManagePage },
+    { path: '/categories', name: 'categories', component: CategoryManagePage }
+  ]
+})
+
+export default router
+
+===== D:\work\codex_data\my\my-food\frontend\src\stores\app.js =====
+import { computed, reactive } from 'vue'
+import { callNative } from '../utils/bridge'
+
+const state = reactive({
+  plans: [],
+  categories: [],
+  recipes: [],
+  selectedPlanId: 0,
+  loading: false,
+  initialized: false
+})
+
+function applyBootstrap(payload) {
+  state.plans = payload.plans || []
+  state.categories = payload.categories || []
+  state.recipes = payload.recipes || []
+  state.selectedPlanId = payload.selectedPlanId || 0
+  state.initialized = true
+}
+
+async function refresh() {
+  state.loading = true
+  try {
+    applyBootstrap(await callNative('getBootstrapState'))
+  } finally {
+    state.loading = false
+  }
+}
+
+async function mutate(method, payload) {
+  await callNative(method, payload)
+  await refresh()
+}
+
+export function useAppStore() {
+  return {
+    state,
+    currentPlan: computed(() => state.plans.find((item) => item.id === state.selectedPlanId) || null),
+    refresh,
+    createPlan: (name) => mutate('createPlan', { name }),
+    renamePlan: (planId, name) => mutate('renamePlan', { planId, name }),
+    selectPlan: (planId) => mutate('selectPlan', { planId }),
+    deletePlan: (planId) => mutate('deletePlan', { planId }),
+    clearPlan: (planId) => mutate('clearPlan', { planId }),
+    createCategory: (planId, name) => mutate('createCategory', { planId, name }),
+    renameCategory: (categoryId, name) => mutate('renameCategory', { categoryId, name }),
+    deleteCategory: (categoryId) => mutate('deleteCategory', { categoryId })
+  }
+}
+
+===== D:\work\codex_data\my\my-food\frontend\src\utils\bridge.js =====
+const pendingCalls = new Map()
+let sequence = 0
+
+const mockState = {
+  plans: [],
+  categories: [],
+  recipes: [],
+  selectedPlanId: 0
+}
+
+function nextId() {
+  sequence += 1
+  return Date.now() + sequence
+}
+
+function clone(value) {
+  return JSON.parse(JSON.stringify(value))
+}
+
+function mockBootstrap() {
+  if (mockState.plans.length === 0) {
+    const now = Date.now()
+    const plan = { id: nextId(), name: '鏂规涓€', lastOpenedAt: now, createdAt: now, updatedAt: now }
+    mockState.plans.push(plan)
+    mockState.selectedPlanId = plan.id
+    ;['鏈垎绫?, '瀹跺父灏忕倰', '姹ょ竟鐓蹭粩', '鐑樼剻鐢滅偣', '鍑忚剛杞婚'].forEach((name, index) => {
+      mockState.categories.push({ id: nextId(), planId: plan.id, name, system: index === 0, sortOrder: index })
+    })
+  }
+  const selectedPlanId = mockState.selectedPlanId
+  return {
+    plans: mockState.plans.slice().sort((left, right) => right.lastOpenedAt - left.lastOpenedAt),
+    selectedPlanId,
+    categories: mockState.categories.filter((item) => item.planId === selectedPlanId),
+    recipes: mockState.recipes.filter((item) => item.planId === selectedPlanId)
+  }
+}
+
+function getMockPlan(planId) {
+  const plan = mockState.plans.find((item) => item.id === planId)
+  if (!plan) throw new Error('鏂规涓嶅瓨鍦?)
+  return plan
+}
+
+function requiredText(value, fieldName) {
+  const normalized = String(value || '').trim()
+  if (!normalized) throw new Error(`${fieldName}涓嶈兘涓虹┖`)
+  if (normalized.length > 30) throw new Error(`${fieldName}涓嶈兘瓒呰繃30瀛梎)
+  return normalized
+}
+
+function callMock(method, payload) {
+  const now = Date.now()
+  if (method === 'getBootstrapState') return mockBootstrap()
+  if (method === 'createPlan') {
+    const name = requiredText(payload.name, '鏂规鍚嶇О')
+    if (mockState.plans.some((item) => item.name === name)) throw new Error('鏂规鍚嶇О宸插瓨鍦?)
+    const plan = { id: nextId(), name, lastOpenedAt: now, createdAt: now, updatedAt: now }
+    mockState.plans.push(plan)
+    ;['鏈垎绫?, '瀹跺父灏忕倰', '姹ょ竟鐓蹭粩', '鐑樼剻鐢滅偣', '鍑忚剛杞婚'].forEach((categoryName, index) => {
+      mockState.categories.push({ id: nextId(), planId: plan.id, name: categoryName, system: index === 0, sortOrder: index })
+    })
+    return plan
+  }
+  if (method === 'selectPlan') {
+    const plan = getMockPlan(payload.planId)
+    plan.lastOpenedAt = now
+    plan.updatedAt = now
+    mockState.selectedPlanId = plan.id
+    return mockBootstrap()
+  }
+  if (method === 'renamePlan') {
+    const plan = getMockPlan(payload.planId)
+    const name = requiredText(payload.name, '鏂规鍚嶇О')
+    if (mockState.plans.some((item) => item.id !== plan.id && item.name === name)) throw new Error('鏂规鍚嶇О宸插瓨鍦?)
+    plan.name = name
+    plan.updatedAt = now
+    return mockBootstrap()
+  }
+  if (method === 'deletePlan') {
+    if (mockState.plans.length <= 1) throw new Error('鑷冲皯淇濈暀涓€涓柟妗?)
+    mockState.plans = mockState.plans.filter((item) => item.id !== payload.planId)
+    mockState.categories = mockState.categories.filter((item) => item.planId !== payload.planId)
+    mockState.recipes = mockState.recipes.filter((item) => item.planId !== payload.planId)
+    if (mockState.selectedPlanId === payload.planId) mockState.selectedPlanId = mockState.plans[0].id
+    return mockBootstrap()
+  }
+  if (method === 'clearPlan') {
+    getMockPlan(payload.planId)
+    mockState.recipes = mockState.recipes.filter((item) => item.planId !== payload.planId)
+    return mockBootstrap()
+  }
+  if (method === 'createCategory') {
+    const plan = getMockPlan(payload.planId)
+    const name = requiredText(payload.name, '鍒嗙被鍚嶇О')
+    if (mockState.categories.some((item) => item.planId === plan.id && item.name === name)) throw new Error('鍒嗙被鍚嶇О宸插瓨鍦?)
+    const category = { id: nextId(), planId: plan.id, name, system: false, sortOrder: mockState.categories.filter((item) => item.planId === plan.id).length }
+    mockState.categories.push(category)
+    return category
+  }
+  if (method === 'renameCategory') {
+    const category = mockState.categories.find((item) => item.id === payload.categoryId)
+    if (!category) throw new Error('鍒嗙被涓嶅瓨鍦?)
+    if (category.system) throw new Error('鏈垎绫讳笉鍙噸鍛藉悕')
+    const name = requiredText(payload.name, '鍒嗙被鍚嶇О')
+    if (mockState.categories.some((item) => item.planId === category.planId && item.id !== category.id && item.name === name)) throw new Error('鍒嗙被鍚嶇О宸插瓨鍦?)
+    category.name = name
+    return mockBootstrap()
+  }
+  if (method === 'deleteCategory') {
+    const category = mockState.categories.find((item) => item.id === payload.categoryId)
+    if (!category) throw new Error('鍒嗙被涓嶅瓨鍦?)
+    if (category.system) throw new Error('鏈垎绫讳笉鍙垹闄?)
+    const fallback = mockState.categories.find((item) => item.planId === category.planId && item.system)
+    mockState.recipes.forEach((recipe) => {
+      if (recipe.categoryId === category.id) recipe.categoryId = fallback.id
+    })
+    mockState.categories = mockState.categories.filter((item) => item.id !== category.id)
+    return mockBootstrap()
+  }
+  throw new Error(`鏆備笉鏀寔 ${method}`)
+}
+
+window.AndroidBridgeClient = {
+  resolve(callbackId, payload) {
+    const deferred = pendingCalls.get(callbackId)
+    if (!deferred) return
+    pendingCalls.delete(callbackId)
+    if (payload.success) deferred.resolve(payload.data)
+    else deferred.reject(new Error(payload.data || '鎿嶄綔澶辫触'))
+  }
+}
+
+export function callNative(method, payload = {}) {
+  if (!window.AndroidBridge || typeof window.AndroidBridge[method] !== 'function') {
+    return Promise.resolve().then(() => callMock(method, payload))
+  }
+  const callbackId = `${Date.now()}-${++sequence}`
+  return new Promise((resolve, reject) => {
+    pendingCalls.set(callbackId, { resolve, reject })
+    try {
+      window.AndroidBridge[method](JSON.stringify(payload), callbackId)
+    } catch (error) {
+      pendingCalls.delete(callbackId)
+      reject(error)
+    }
+  })
+}
+
+===== D:\work\codex_data\my\my-food\frontend\src\views\CategoryManagePage.vue =====
+<script setup>
+import { computed, ref } from 'vue'
+import { showConfirmDialog, showFailToast, showSuccessToast } from 'vant'
+import { useRouter } from 'vue-router'
+import NameEditorPopup from '../components/NameEditorPopup.vue'
+import { useAppStore } from '../stores/app'
+
+const router = useRouter()
+const store = useAppStore()
+const editorVisible = ref(false)
+const editorMode = ref('create')
+const editingCategory = ref(null)
+const currentPlan = computed(() => store.currentPlan.value)
+
+function openCreate() {
+  editorMode.value = 'create'
+  editingCategory.value = null
+  editorVisible.value = true
+}
+
+function openRename(category) {
+  editorMode.value = 'rename'
+  editingCategory.value = category
+  editorVisible.value = true
+}
+
+async function saveName(name) {
+  try {
+    if (editorMode.value === 'create') await store.createCategory(currentPlan.value.id, name)
+    else await store.renameCategory(editingCategory.value.id, name)
+    editorVisible.value = false
+    showSuccessToast(editorMode.value === 'create' ? '鍒嗙被宸插垱寤? : '鍚嶇О宸叉洿鏂?)
+  } catch (error) {
+    showFailToast(error.message || '鎿嶄綔澶辫触')
+  }
+}
+
+async function deleteCategory(category) {
+  try {
+    await showConfirmDialog({ title: '鍒犻櫎鍒嗙被', message: `鈥?{category.name}鈥濅腑鐨勮彍璋卞皢绉诲叆鏈垎绫汇€俙, confirmButtonText: '鍒犻櫎' })
+    await store.deleteCategory(category.id)
+    showSuccessToast('鍒嗙被宸插垹闄?)
+  } catch (error) {
+    if (error?.message) showFailToast(error.message)
+  }
+}
+</script>
+
+<template>
+  <section class="page">
+    <header class="page-header manage-header">
+      <van-nav-bar title="鍒嗙被绠＄悊" left-text="杩斿洖" left-arrow @click-left="router.back()" />
+      <p class="page-subtitle">{{ currentPlan?.name || '' }}涓殑鑿滆氨鍒嗙被</p>
+    </header>
+
+    <section class="surface">
+      <van-cell-group inset>
+        <van-cell v-for="category in store.state.categories" :key="category.id" :title="category.name" :label="category.system ? '绯荤粺鍒嗙被锛屼笉鍙慨鏀? : '鍒犻櫎鍚庤彍璋卞皢绉诲叆鏈垎绫?">
+          <template #right-icon>
+            <div v-if="!category.system" class="category-actions">
+              <van-button size="small" plain type="primary" @click="openRename(category)">鏀瑰悕</van-button>
+              <van-button size="small" plain type="danger" @click="deleteCategory(category)">鍒犻櫎</van-button>
+            </div>
+          </template>
+        </van-cell>
+      </van-cell-group>
+    </section>
+
+    <div class="page-actions safe-area-bottom">
+      <van-button block type="primary" icon="plus" @click="openCreate">鏂板缓鍒嗙被</van-button>
+    </div>
+
+    <NameEditorPopup
+      v-model:show="editorVisible"
+      :title="editorMode === 'create' ? '鏂板缓鍒嗙被' : '閲嶅懡鍚嶅垎绫?"
+      :initial-value="editingCategory?.name || ''"
+      placeholder="杈撳叆鍒嗙被鍚嶇О"
+      @submit="saveName"
+    />
+  </section>
+</template>
+
+<style scoped>
+.manage-header {
+  padding: 0 0 12px;
+}
+
+.manage-header :deep(.van-nav-bar) {
+  background: transparent;
+}
+
+.manage-header .page-subtitle {
+  margin: 0 20px;
+}
+
+.category-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.page-actions {
+  margin: 20px 16px 0;
+}
+</style>
+
+
+===== D:\work\codex_data\my\my-food\frontend\src\views\HomePage.vue =====
+<script setup>
+import { computed, ref } from 'vue'
+import { showToast } from 'vant'
+import { useRouter } from 'vue-router'
+import { useAppStore } from '../stores/app'
+
+const router = useRouter()
+const store = useAppStore()
+const keyword = ref('')
+const categoryId = ref(0)
+
+const recipes = computed(() => {
+  const normalizedKeyword = keyword.value.trim().toLowerCase()
+  return store.state.recipes.filter((recipe) => {
+    const categoryMatches = categoryId.value === 0 || recipe.categoryId === categoryId.value
+    const keywordMatches = !normalizedKeyword || recipe.title.toLowerCase().includes(normalizedKeyword)
+    return categoryMatches && keywordMatches
+  })
+})
+
+function openRecipeEditor() {
+  showToast('鑿滆氨褰曞叆灏嗗湪涓嬩竴寮€鍙戦樁娈垫帴鍏?)
+}
+</script>
+
+<template>
+  <section class="page home-page">
+    <header class="home-header">
+      <button class="plan-selector" type="button" @click="router.push('/plans')">
+        <span class="plan-label">褰撳墠鏂规</span>
+        <strong>{{ store.currentPlan.value?.name || '鏂规' }}</strong>
+        <span class="plan-arrow">鈥?/span>
+      </button>
+      <button class="data-button" type="button" aria-label="鏁版嵁涓庡垎浜? @click="showToast('鏁版嵁涓庡垎浜皢鍦ㄥ悗缁樁娈垫帴鍏?)">鈰?/button>
+    </header>
+
+    <div class="home-content">
+      <van-search v-model="keyword" shape="round" placeholder="鎼滅储鑿滃悕鎴栭鏉? />
+      <div class="category-row" role="tablist" aria-label="鍒嗙被绛涢€?>
+        <button class="category-chip" :class="{ active: categoryId === 0 }" type="button" @click="categoryId = 0">鍏ㄩ儴</button>
+        <button
+          v-for="category in store.state.categories"
+          :key="category.id"
+          class="category-chip"
+          :class="{ active: categoryId === category.id }"
+          type="button"
+          @click="categoryId = category.id"
+        >
+          {{ category.name }}
+        </button>
+        <button class="category-manage" type="button" aria-label="绠＄悊鍒嗙被" @click="router.push('/categories')">绠＄悊</button>
+      </div>
+
+      <section v-if="recipes.length" class="recipe-list" aria-label="鑿滆氨鍒楄〃">
+        <article v-for="recipe in recipes" :key="recipe.id" class="recipe-card">
+          <div class="recipe-cover">鏃犲皝闈?/div>
+          <div class="recipe-copy">
+            <h2>{{ recipe.title }}</h2>
+            <p>{{ recipe.cookTime ? `${recipe.cookTime} 鍒嗛挓` : '鐢ㄦ椂鏈～鍐? }}</p>
+          </div>
+        </article>
+      </section>
+      <section v-else class="empty-state">
+        <h2>{{ keyword ? '娌℃湁鎵惧埌鍖归厤鐨勮彍璋? : '杩樻病鏈夎彍璋? }}</h2>
+        <p>{{ keyword ? '鎹竴涓叧閿瘝璇曡瘯' : '浠庣涓€閬撹彍寮€濮嬭褰曞惂' }}</p>
+      </section>
+    </div>
+
+    <van-button class="create-recipe" round type="primary" icon="plus" @click="openRecipeEditor">鏂板缓鑿滆氨</van-button>
+  </section>
+</template>
+
+<style scoped>
+.home-page {
+  background: #f6f8fc;
+}
+
+.home-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 18px 20px 8px;
+}
+
+.plan-selector,
+.data-button,
+.category-chip,
+.category-manage {
+  border: 0;
+  background: transparent;
+}
+
+.plan-selector {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: 0;
+  color: #172033;
+  text-align: left;
+}
+
+.plan-label {
+  color: #64748b;
+  font-size: 12px;
+}
+
+.plan-selector strong {
+  margin-top: 2px;
+  font-size: 24px;
+  line-height: 32px;
+}
+
+.plan-arrow {
+  position: absolute;
+  margin: 20px 0 0 calc(100% + 6px);
+  color: #94a3b8;
+  font-size: 22px;
+}
+
+.data-button {
+  width: 40px;
+  height: 40px;
+  color: #475569;
+  font-size: 28px;
+}
+
+.home-content {
+  padding-bottom: 86px;
+}
+
+.category-row {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 5px 20px 14px;
+  scrollbar-width: none;
+}
+
+.category-row::-webkit-scrollbar {
+  display: none;
+}
+
+.category-chip,
+.category-manage {
+  flex: 0 0 auto;
+  min-height: 34px;
+  padding: 0 13px;
+  border: 1px solid #d9e1ed;
+  border-radius: 17px;
+  color: #475569;
+  font-size: 14px;
+}
+
+.category-chip.active {
+  border-color: #2563eb;
+  background: #2563eb;
+  color: #ffffff;
+}
+
+.category-manage {
+  border-style: dashed;
+  color: #2563eb;
+}
+
+.recipe-list {
+  padding: 0 16px;
+}
+
+.recipe-card {
+  display: flex;
+  gap: 14px;
+  min-height: 104px;
+  margin-bottom: 12px;
+  overflow: hidden;
+  border: 1px solid #e5eaf2;
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.recipe-cover {
+  display: flex;
+  width: 104px;
+  align-items: center;
+  justify-content: center;
+  background: #e7eefb;
+  color: #64748b;
+  font-size: 12px;
+}
+
+.recipe-copy {
+  padding: 16px 12px 12px 0;
+}
+
+.recipe-copy h2 {
+  margin: 0;
+  font-size: 17px;
+}
+
+.recipe-copy p {
+  margin: 8px 0 0;
+  color: #64748b;
+  font-size: 13px;
+}
+
+.create-recipe {
+  position: fixed;
+  right: 20px;
+  bottom: max(20px, env(safe-area-inset-bottom));
+  min-width: 126px;
+  box-shadow: 0 8px 18px rgba(37, 99, 235, 0.28);
+}
+</style>
+
+===== D:\work\codex_data\my\my-food\frontend\src\views\PlanManagePage.vue =====
+<script setup>
+import { computed, ref } from 'vue'
+import { showConfirmDialog, showFailToast, showSuccessToast } from 'vant'
+import { useRouter } from 'vue-router'
+import NameEditorPopup from '../components/NameEditorPopup.vue'
+import { useAppStore } from '../stores/app'
+
+const router = useRouter()
+const store = useAppStore()
+const editorVisible = ref(false)
+const editorMode = ref('create')
+const editingPlan = ref(null)
+const canDeletePlans = computed(() => store.state.plans.length > 1)
+
+function openCreate() {
+  editorMode.value = 'create'
+  editingPlan.value = null
+  editorVisible.value = true
+}
+
+function openRename(plan) {
+  editorMode.value = 'rename'
+  editingPlan.value = plan
+  editorVisible.value = true
+}
+
+async function saveName(name) {
+  try {
+    if (editorMode.value === 'create') await store.createPlan(name)
+    else await store.renamePlan(editingPlan.value.id, name)
+    editorVisible.value = false
+    showSuccessToast(editorMode.value === 'create' ? '鏂规宸插垱寤? : '鍚嶇О宸叉洿鏂?)
+  } catch (error) {
+    showFailToast(error.message || '鎿嶄綔澶辫触')
+  }
+}
+
+async function selectPlan(plan) {
+  try {
+    await store.selectPlan(plan.id)
+    router.replace('/')
+  } catch (error) {
+    showFailToast(error.message || '鍒囨崲澶辫触')
+  }
+}
+
+async function clearPlan(plan) {
+  try {
+    await showConfirmDialog({ title: '娓呯┖鏂规', message: `灏嗗垹闄も€?{plan.name}鈥濅腑鐨勫叏閮ㄨ彍璋卞拰鍥剧墖锛屾鎿嶄綔鏃犳硶鎭㈠銆俙, confirmButtonText: '娓呯┖' })
+    await store.clearPlan(plan.id)
+    showSuccessToast('鏂规宸叉竻绌?)
+  } catch (error) {
+    if (error?.message) showFailToast(error.message)
+  }
+}
+
+async function deletePlan(plan) {
+  try {
+    await showConfirmDialog({ title: '鍒犻櫎鏂规', message: `灏嗗垹闄も€?{plan.name}鈥濆強鍏跺叏閮ㄥ垎绫汇€佽彍璋卞拰鍥剧墖锛屾鎿嶄綔鏃犳硶鎭㈠銆俙, confirmButtonText: '鍒犻櫎' })
+    await store.deletePlan(plan.id)
+    showSuccessToast('鏂规宸插垹闄?)
+  } catch (error) {
+    if (error?.message) showFailToast(error.message)
+  }
+}
+</script>
+
+<template>
+  <section class="page">
+    <header class="page-header manage-header">
+      <van-nav-bar title="鏂规绠＄悊" left-text="杩斿洖" left-arrow @click-left="router.back()" />
+      <p class="page-subtitle">姣忎釜鏂规淇濆瓨涓€缁勭嫭绔嬬殑鑿滆氨鍜屽垎绫?/p>
+    </header>
+
+    <section class="surface">
+      <van-cell-group inset>
+        <van-cell
+          v-for="plan in store.state.plans"
+          :key="plan.id"
+          :title="plan.name"
+          :label="plan.id === store.state.selectedPlanId ? '褰撳墠浣跨敤涓? : '鐐瑰嚮鍒囨崲鍒版鏂规'"
+          is-link
+          @click="selectPlan(plan)"
+        >
+          <template #right-icon>
+            <div class="plan-actions" @click.stop>
+              <van-button size="small" plain type="primary" @click="openRename(plan)">鏀瑰悕</van-button>
+              <van-button size="small" plain type="danger" :disabled="!canDeletePlans" @click="deletePlan(plan)">鍒犻櫎</van-button>
+            </div>
+          </template>
+        </van-cell>
+      </van-cell-group>
+    </section>
+
+    <section v-if="store.currentPlan.value" class="surface">
+      <van-cell title="娓呯┖褰撳墠鏂规" label="淇濈暀鏂规鍜屽垎绫伙紝鍒犻櫎鍏ㄩ儴鑿滆氨鍜屽浘鐗? is-link @click="clearPlan(store.currentPlan.value)" />
+    </section>
+
+    <div class="page-actions safe-area-bottom">
+      <van-button block type="primary" icon="plus" @click="openCreate">鏂板缓鏂规</van-button>
+    </div>
+
+    <NameEditorPopup
+      v-model:show="editorVisible"
+      :title="editorMode === 'create' ? '鏂板缓鏂规' : '閲嶅懡鍚嶆柟妗?"
+      :initial-value="editingPlan?.name || ''"
+      placeholder="杈撳叆鏂规鍚嶇О"
+      @submit="saveName"
+    />
+  </section>
+</template>
+
+<style scoped>
+.manage-header {
+  padding: 0 0 12px;
+}
+
+.manage-header :deep(.van-nav-bar) {
+  background: transparent;
+}
+
+.manage-header .page-subtitle {
+  margin: 0 20px;
+}
+
+.plan-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.page-actions {
+  margin: 20px 16px 0;
+}
+</style>
+
+===== D:\work\codex_data\my\my-food\frontend\src\App.vue =====
+<script setup>
+import { onMounted, ref } from 'vue'
+import { showFailToast } from 'vant'
+import { useAppStore } from './stores/app'
+
+const store = useAppStore()
+const loadError = ref('')
+
+async function initialize() {
+  loadError.value = ''
+  try {
+    await store.refresh()
+  } catch (error) {
+    loadError.value = error.message || '鏁版嵁鍔犺浇澶辫触'
+    showFailToast(loadError.value)
+  }
+}
+
+onMounted(initialize)
+</script>
+
+<template>
+  <van-config-provider theme="light">
+    <main class="app-shell">
+      <van-loading v-if="!store.state.initialized && !loadError" class="page-loading" vertical>姝ｅ湪鍑嗗鑿滆氨鏈?/van-loading>
+      <van-empty v-else-if="!store.state.initialized" class="page-loading" image="error" :description="loadError">
+        <van-button type="primary" size="small" @click="initialize">閲嶆柊鍔犺浇</van-button>
+      </van-empty>
+      <router-view v-else />
+    </main>
+  </van-config-provider>
+</template>
+
+
+===== D:\work\codex_data\my\my-food\frontend\src\main.js =====
+import { createApp } from 'vue'
+import Vant from 'vant'
+import 'vant/lib/index.css'
+import App from './App.vue'
+import router from './router'
+import './styles/base.css'
+
+createApp(App).use(Vant).use(router).mount('#app')
