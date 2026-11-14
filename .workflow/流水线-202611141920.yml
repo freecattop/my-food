@@ -28,7 +28,6 @@ stages:
         name: android-build
         displayName: 2. 构建蓝味食笺APK
         jdkVersion: "8"
-        gradleVersion: "6.7.1"
         buildToolsVersion: "30.0.3"
         dependsOn: build-web
         commands:
