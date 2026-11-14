@@ -213,7 +213,7 @@ public class AndroidBridge {
         }
         execute(callbackId, new BridgeWork() {
             @Override
-            public Object run() {
+            public Object run() throws Exception {
                 return new com.freecat.myrecipe.util.ImageStorageHelper(webView.getContext()).store(uri);
             }
         });

@@ -23,7 +23,7 @@ import com.freecat.myrecipe.db.entity.RecipeStep;
 @Database(
         entities = {Plan.class, Category.class, Recipe.class, Ingredient.class, RecipeStep.class, CookingSession.class, ActiveTimer.class},
         version = 1,
-        exportSchema = true)
+        exportSchema = false)
 public abstract class AppDatabase extends RoomDatabase {
     private static volatile AppDatabase instance;
 

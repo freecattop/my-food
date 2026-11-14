@@ -215,7 +215,7 @@ public class AndroidBridge {
         }
         execute(callbackId, new BridgeWork() {
             @Override
-            public Object run() {
+            public Object run() throws Exception {
                 return new com.freecat.myrecipe.util.ImageStorageHelper(webView.getContext()).store(uri);
             }
         });
@@ -1361,7 +1361,7 @@ import com.freecat.myrecipe.db.entity.RecipeStep;
 @Database(
         entities = {Plan.class, Category.class, Recipe.class, Ingredient.class, RecipeStep.class, CookingSession.class, ActiveTimer.class},
         version = 1,
-        exportSchema = true)
+        exportSchema = false)
 public abstract class AppDatabase extends RoomDatabase {
     private static volatile AppDatabase instance;
 
