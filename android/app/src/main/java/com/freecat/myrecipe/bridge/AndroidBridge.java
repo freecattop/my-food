@@ -5,7 +5,9 @@ import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 
 import com.freecat.myrecipe.data.PlanRepository;
+import com.freecat.myrecipe.data.CookingRepository;
 import com.freecat.myrecipe.data.RecipeRepository;
+import com.freecat.myrecipe.timer.RecipeTimerManager;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -17,16 +19,23 @@ public class AndroidBridge {
     private final WebView webView;
     private final PlanRepository repository;
     private final RecipeRepository recipeRepository;
+    private final CookingRepository cookingRepository;
+    private final RecipeTimerManager timerManager;
     private final ImagePicker imagePicker;
+    private final UiActions uiActions;
     private final Gson gson;
     private final ExecutorService executor;
 
     public AndroidBridge(WebView webView, PlanRepository repository,
-                         RecipeRepository recipeRepository, ImagePicker imagePicker) {
+                         RecipeRepository recipeRepository, CookingRepository cookingRepository,
+                         RecipeTimerManager timerManager, ImagePicker imagePicker, UiActions uiActions) {
         this.webView = webView;
         this.repository = repository;
         this.recipeRepository = recipeRepository;
+        this.cookingRepository = cookingRepository;
+        this.timerManager = timerManager;
         this.imagePicker = imagePicker;
+        this.uiActions = uiActions;
         this.gson = new Gson();
         this.executor = Executors.newSingleThreadExecutor();
     }
@@ -138,6 +147,16 @@ public class AndroidBridge {
     }
 
     @JavascriptInterface
+    public void getPlanImpact(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                return repository.getPlanImpact(requiredLong(requestJson, "planId"));
+            }
+        });
+    }
+
+    @JavascriptInterface
     public void getCategoryRecipeCount(final String requestJson, String callbackId) {
         execute(callbackId, new BridgeWork() {
             @Override
@@ -200,6 +219,105 @@ public class AndroidBridge {
     @JavascriptInterface
     public void pickAndCompressImage(String ignoredRequestJson, String callbackId) {
         imagePicker.pick(callbackId);
+    }
+
+    @JavascriptInterface
+    public void getCookingState(String ignoredRequestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                return cookingRepository.getCookingState();
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void startCooking(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                return cookingRepository.startCooking(
+                        requiredLong(requestJson, "recipeId"),
+                        optionalBoolean(requestJson, "replaceExisting"));
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void updateCookingProgress(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                CookingProgressRequest request = parseRequest(requestJson, CookingProgressRequest.class, "制作进度数据无效");
+                return cookingRepository.updateCookingProgress(request.checkedIngredientIds, request.completedStepIds);
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void finishCooking(String ignoredRequestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                cookingRepository.finishCooking();
+                return cookingRepository.getCookingState();
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void startTimer(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                CookingRepository.TimerStartRequest request = parseRequest(
+                        requestJson, CookingRepository.TimerStartRequest.class, "计时数据无效");
+                return cookingRepository.startTimer(request);
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void pauseTimer(String ignoredRequestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                return cookingRepository.pauseTimer();
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void resumeTimer(String ignoredRequestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                return cookingRepository.resumeTimer();
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void cancelTimer(String ignoredRequestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                return cookingRepository.cancelTimer();
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void setKeepScreenOn(final String requestJson, String callbackId) {
+        boolean enabled = optionalBoolean(requestJson, "enabled");
+        uiActions.setKeepScreenOn(enabled);
+        deliver(callbackId, true, true);
+    }
+
+    @JavascriptInterface
+    public void requestTimerPermissions(String ignoredRequestJson, String callbackId) {
+        uiActions.requestTimerPermissions();
+        deliver(callbackId, true, timerManager.getPermissionState());
     }
 
     public void completeImageSelection(final String callbackId, final Uri uri, final String failureMessage) {
@@ -290,12 +408,40 @@ public class AndroidBridge {
         return request.get(key).getAsString();
     }
 
+    private boolean optionalBoolean(String requestJson, String key) {
+        JsonObject request = request(requestJson);
+        return request.has(key) && !request.get(key).isJsonNull() && request.get(key).getAsBoolean();
+    }
+
+    private <T> T parseRequest(String requestJson, Class<T> type, String errorMessage) {
+        try {
+            T request = gson.fromJson(requestJson, type);
+            if (request == null) {
+                throw new IllegalArgumentException(errorMessage);
+            }
+            return request;
+        } catch (Exception exception) {
+            throw new IllegalArgumentException(errorMessage);
+        }
+    }
+
     private interface BridgeWork {
         Object run() throws Exception;
     }
 
     public interface ImagePicker {
         void pick(String callbackId);
+    }
+
+    public interface UiActions {
+        void setKeepScreenOn(boolean enable);
+
+        void requestTimerPermissions();
+    }
+
+    public static class CookingProgressRequest {
+        public java.util.List<Long> checkedIngredientIds;
+        public java.util.List<Long> completedStepIds;
     }
 
     public static class ImagePickResult {

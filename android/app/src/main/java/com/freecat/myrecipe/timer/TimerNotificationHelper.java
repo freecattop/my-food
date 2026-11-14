@@ -1,0 +1,98 @@
+package com.freecat.myrecipe.timer;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.media.Ringtone;
+import android.media.RingtoneManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.os.VibratorManager;
+
+import androidx.core.content.ContextCompat;
+
+import com.freecat.myrecipe.MainActivity;
+
+public class TimerNotificationHelper {
+    public static final String CHANNEL_ID = "cooking_timer";
+    private static final int NOTIFICATION_ID = 1001;
+    private final Context context;
+
+    public TimerNotificationHelper(Context context) {
+        this.context = context.getApplicationContext();
+    }
+
+    public void notifyTimerFinished(String recipeTitle, String label) {
+        createChannel();
+        Intent intent = new Intent(context, MainActivity.class);
+        intent.putExtra(MainActivity.EXTRA_OPEN_COOKING, true);
+        intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        PendingIntent pendingIntent = PendingIntent.getActivity(
+                context,
+                1,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? new Notification.Builder(context, CHANNEL_ID)
+                : new Notification.Builder(context);
+        Notification notification = builder
+                .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                .setContentTitle(recipeTitle == null || recipeTitle.length() == 0 ? "蓝味食笺" : recipeTitle)
+                .setContentText((label == null || label.length() == 0 ? "倒计时" : label) + "已完成")
+                .setContentIntent(pendingIntent)
+                .setAutoCancel(true)
+                .setPriority(Notification.PRIORITY_HIGH)
+                .build();
+        NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (manager != null && (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
+                || ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS)
+                == PackageManager.PERMISSION_GRANTED)) {
+            manager.notify(NOTIFICATION_ID, notification);
+        }
+        playAlert();
+    }
+
+    private void createChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            return;
+        }
+        NotificationChannel channel = new NotificationChannel(
+                CHANNEL_ID,
+                "烹饪倒计时",
+                NotificationManager.IMPORTANCE_HIGH);
+        channel.enableVibration(true);
+        NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (manager != null) {
+            manager.createNotificationChannel(channel);
+        }
+    }
+
+    private void playAlert() {
+        try {
+            Uri soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+            Ringtone ringtone = RingtoneManager.getRingtone(context, soundUri);
+            if (ringtone != null) {
+                ringtone.play();
+            }
+        } catch (Exception ignored) {
+            // 系统提示音不可用时仍保留通知与震动。
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            VibratorManager manager = (VibratorManager) context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
+            if (manager != null) {
+                manager.getDefaultVibrator().vibrate(VibrationEffect.createOneShot(500, VibrationEffect.DEFAULT_AMPLITUDE));
+            }
+        } else {
+            Vibrator vibrator = (Vibrator) context.getSystemService(Context.VIBRATOR_SERVICE);
+            if (vibrator != null) {
+                vibrator.vibrate(500);
+            }
+        }
+    }
+}

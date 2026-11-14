@@ -7,7 +7,9 @@ import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 
 import com.freecat.myrecipe.data.PlanRepository;
+import com.freecat.myrecipe.data.CookingRepository;
 import com.freecat.myrecipe.data.RecipeRepository;
+import com.freecat.myrecipe.timer.RecipeTimerManager;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -19,16 +21,23 @@ public class AndroidBridge {
     private final WebView webView;
     private final PlanRepository repository;
     private final RecipeRepository recipeRepository;
+    private final CookingRepository cookingRepository;
+    private final RecipeTimerManager timerManager;
     private final ImagePicker imagePicker;
+    private final UiActions uiActions;
     private final Gson gson;
     private final ExecutorService executor;
 
     public AndroidBridge(WebView webView, PlanRepository repository,
-                         RecipeRepository recipeRepository, ImagePicker imagePicker) {
+                         RecipeRepository recipeRepository, CookingRepository cookingRepository,
+                         RecipeTimerManager timerManager, ImagePicker imagePicker, UiActions uiActions) {
         this.webView = webView;
         this.repository = repository;
         this.recipeRepository = recipeRepository;
+        this.cookingRepository = cookingRepository;
+        this.timerManager = timerManager;
         this.imagePicker = imagePicker;
+        this.uiActions = uiActions;
         this.gson = new Gson();
         this.executor = Executors.newSingleThreadExecutor();
     }
@@ -140,6 +149,16 @@ public class AndroidBridge {
     }
 
     @JavascriptInterface
+    public void getPlanImpact(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                return repository.getPlanImpact(requiredLong(requestJson, "planId"));
+            }
+        });
+    }
+
+    @JavascriptInterface
     public void getCategoryRecipeCount(final String requestJson, String callbackId) {
         execute(callbackId, new BridgeWork() {
             @Override
@@ -202,6 +221,105 @@ public class AndroidBridge {
     @JavascriptInterface
     public void pickAndCompressImage(String ignoredRequestJson, String callbackId) {
         imagePicker.pick(callbackId);
+    }
+
+    @JavascriptInterface
+    public void getCookingState(String ignoredRequestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                return cookingRepository.getCookingState();
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void startCooking(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                return cookingRepository.startCooking(
+                        requiredLong(requestJson, "recipeId"),
+                        optionalBoolean(requestJson, "replaceExisting"));
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void updateCookingProgress(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                CookingProgressRequest request = parseRequest(requestJson, CookingProgressRequest.class, "制作进度数据无效");
+                return cookingRepository.updateCookingProgress(request.checkedIngredientIds, request.completedStepIds);
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void finishCooking(String ignoredRequestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                cookingRepository.finishCooking();
+                return cookingRepository.getCookingState();
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void startTimer(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                CookingRepository.TimerStartRequest request = parseRequest(
+                        requestJson, CookingRepository.TimerStartRequest.class, "计时数据无效");
+                return cookingRepository.startTimer(request);
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void pauseTimer(String ignoredRequestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                return cookingRepository.pauseTimer();
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void resumeTimer(String ignoredRequestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                return cookingRepository.resumeTimer();
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void cancelTimer(String ignoredRequestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                return cookingRepository.cancelTimer();
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void setKeepScreenOn(final String requestJson, String callbackId) {
+        boolean enabled = optionalBoolean(requestJson, "enabled");
+        uiActions.setKeepScreenOn(enabled);
+        deliver(callbackId, true, true);
+    }
+
+    @JavascriptInterface
+    public void requestTimerPermissions(String ignoredRequestJson, String callbackId) {
+        uiActions.requestTimerPermissions();
+        deliver(callbackId, true, timerManager.getPermissionState());
     }
 
     public void completeImageSelection(final String callbackId, final Uri uri, final String failureMessage) {
@@ -292,12 +410,40 @@ public class AndroidBridge {
         return request.get(key).getAsString();
     }
 
+    private boolean optionalBoolean(String requestJson, String key) {
+        JsonObject request = request(requestJson);
+        return request.has(key) && !request.get(key).isJsonNull() && request.get(key).getAsBoolean();
+    }
+
+    private <T> T parseRequest(String requestJson, Class<T> type, String errorMessage) {
+        try {
+            T request = gson.fromJson(requestJson, type);
+            if (request == null) {
+                throw new IllegalArgumentException(errorMessage);
+            }
+            return request;
+        } catch (Exception exception) {
+            throw new IllegalArgumentException(errorMessage);
+        }
+    }
+
     private interface BridgeWork {
         Object run() throws Exception;
     }
 
     public interface ImagePicker {
         void pick(String callbackId);
+    }
+
+    public interface UiActions {
+        void setKeepScreenOn(boolean enable);
+
+        void requestTimerPermissions();
+    }
+
+    public static class CookingProgressRequest {
+        public java.util.List<Long> checkedIngredientIds;
+        public java.util.List<Long> completedStepIds;
     }
 
     public static class ImagePickResult {
@@ -308,6 +454,156 @@ public class AndroidBridge {
             result.cancelled = true;
             return result;
         }
+    }
+}
+
+
+===== D:\work\codex_data\my\my-food\android\app\src\main\java\com\freecat\myrecipe\data\CookingRepository.java =====
+package com.freecat.myrecipe.data;
+
+import android.content.Context;
+
+import com.freecat.myrecipe.db.AppDatabase;
+import com.freecat.myrecipe.db.entity.ActiveTimer;
+import com.freecat.myrecipe.db.entity.CookingSession;
+import com.freecat.myrecipe.db.entity.Recipe;
+import com.freecat.myrecipe.timer.RecipeTimerManager;
+import com.google.gson.Gson;
+import com.google.gson.reflect.TypeToken;
+
+import java.lang.reflect.Type;
+import java.util.ArrayList;
+import java.util.List;
+
+public class CookingRepository {
+    private static final Type LONG_LIST_TYPE = new TypeToken<List<Long>>() { }.getType();
+    private final AppDatabase database;
+    private final RecipeRepository recipeRepository;
+    private final RecipeTimerManager timerManager;
+    private final Gson gson;
+
+    public CookingRepository(Context context, RecipeRepository recipeRepository, RecipeTimerManager timerManager) {
+        database = AppDatabase.getInstance(context);
+        this.recipeRepository = recipeRepository;
+        this.timerManager = timerManager;
+        gson = new Gson();
+    }
+
+    public CookingState getCookingState() {
+        CookingState state = new CookingState();
+        state.session = database.cookingSessionDao().findActiveSession();
+        if (state.session != null) {
+            state.recipeDetail = recipeRepository.getRecipeDetail(state.session.recipeId);
+            state.checkedIngredientIds = parseIds(state.session.checkedIngredientIdsJson);
+            state.completedStepIds = parseIds(state.session.completedStepIdsJson);
+        } else {
+            state.checkedIngredientIds = new ArrayList<>();
+            state.completedStepIds = new ArrayList<>();
+        }
+        state.activeTimer = database.activeTimerDao().findTimer();
+        state.remainingMillis = timerManager.getRemainingMillis(state.activeTimer);
+        state.permissions = timerManager.getPermissionState();
+        return state;
+    }
+
+    public CookingState startCooking(long recipeId, boolean replaceExisting) {
+        CookingSession activeSession = database.cookingSessionDao().findActiveSession();
+        if (activeSession != null && activeSession.recipeId != recipeId) {
+            if (!replaceExisting) {
+                Recipe currentRecipe = database.recipeDao().findById(activeSession.recipeId);
+                String title = currentRecipe == null ? "当前菜谱" : currentRecipe.title;
+                throw new IllegalStateException("当前正在制作《" + title + "》，请确认切换");
+            }
+            finishCooking();
+        }
+        if (activeSession == null || activeSession.recipeId != recipeId) {
+            Recipe recipe = database.recipeDao().findById(recipeId);
+            if (recipe == null) {
+                throw new IllegalArgumentException("菜谱不存在");
+            }
+            CookingSession session = new CookingSession();
+            session.id = 1;
+            session.recipeId = recipeId;
+            session.checkedIngredientIdsJson = "[]";
+            session.completedStepIdsJson = "[]";
+            session.startedAt = System.currentTimeMillis();
+            session.status = "active";
+            database.cookingSessionDao().upsert(session);
+        }
+        return getCookingState();
+    }
+
+    public CookingState updateCookingProgress(List<Long> checkedIngredientIds, List<Long> completedStepIds) {
+        CookingSession session = requiredSession();
+        session.checkedIngredientIdsJson = gson.toJson(checkedIngredientIds == null ? new ArrayList<Long>() : checkedIngredientIds);
+        session.completedStepIdsJson = gson.toJson(completedStepIds == null ? new ArrayList<Long>() : completedStepIds);
+        database.cookingSessionDao().upsert(session);
+        return getCookingState();
+    }
+
+    public void finishCooking() {
+        timerManager.cancelTimer();
+        database.cookingSessionDao().clearSession();
+    }
+
+    public CookingState startTimer(TimerStartRequest request) {
+        CookingSession session = requiredSession();
+        if (request == null || request.recipeId != session.recipeId) {
+            throw new IllegalArgumentException("计时菜谱无效");
+        }
+        timerManager.startTimer(request.recipeId, request.stepId, request.label, request.durationSeconds);
+        return getCookingState();
+    }
+
+    public CookingState pauseTimer() {
+        requiredSession();
+        timerManager.pauseTimer();
+        return getCookingState();
+    }
+
+    public CookingState resumeTimer() {
+        requiredSession();
+        timerManager.resumeTimer();
+        return getCookingState();
+    }
+
+    public CookingState cancelTimer() {
+        timerManager.cancelTimer();
+        return getCookingState();
+    }
+
+    private CookingSession requiredSession() {
+        CookingSession session = database.cookingSessionDao().findActiveSession();
+        if (session == null) {
+            throw new IllegalStateException("当前没有进行中的制作");
+        }
+        return session;
+    }
+
+    private List<Long> parseIds(String value) {
+        try {
+            List<Long> parsed = gson.fromJson(value == null ? "[]" : value, LONG_LIST_TYPE);
+            return parsed == null ? new ArrayList<Long>() : parsed;
+        } catch (Exception ignored) {
+            return new ArrayList<>();
+        }
+    }
+
+    public static class CookingState {
+        public CookingSession session;
+        public RecipeRepository.RecipeDetail recipeDetail;
+        public List<Long> checkedIngredientIds;
+        public List<Long> completedStepIds;
+        public ActiveTimer activeTimer;
+        public long remainingMillis;
+        public RecipeTimerManager.TimerPermissionState permissions;
+    }
+
+    public static class TimerStartRequest {
+        public long recipeId;
+        public Long stepId;
+        public String label;
+        public long durationSeconds;
     }
 }
 
@@ -415,6 +711,7 @@ public class PlanRepository {
                 throw new IllegalArgumentException("至少保留一个方案");
             }
             Plan plan = requiredPlan(planId);
+            ensureNoCookingSession(plan.id);
             database.planDao().delete(plan);
             if (getSelectedPlanId() == planId) {
                 List<Plan> remainingPlans = database.planDao().list();
@@ -429,7 +726,8 @@ public class PlanRepository {
     public void clearPlan(long planId) {
         Set<String> imageFileNames = collectPlanImageFileNames(planId);
         database.runInTransaction(() -> {
-            requiredPlan(planId);
+            Plan plan = requiredPlan(planId);
+            ensureNoCookingSession(plan.id);
             database.recipeDao().deleteByPlan(planId);
         });
         deleteImageFiles(imageFileNames);
@@ -488,6 +786,15 @@ public class PlanRepository {
         return database.recipeDao().countByPlan(planId);
     }
 
+    public PlanImpact getPlanImpact(long planId) {
+        requiredPlan(planId);
+        PlanImpact impact = new PlanImpact();
+        impact.categoryCount = database.categoryDao().countByPlan(planId);
+        impact.recipeCount = database.recipeDao().countByPlan(planId);
+        impact.imageCount = collectPlanImageFileNames(planId).size();
+        return impact;
+    }
+
     public int getCategoryRecipeCount(long categoryId) {
         requiredCategory(categoryId);
         return database.recipeDao().countByCategory(categoryId);
@@ -529,6 +836,12 @@ public class PlanRepository {
             throw new IllegalArgumentException("分类不存在");
         }
         return category;
+    }
+
+    private void ensureNoCookingSession(long planId) {
+        if (database.cookingSessionDao().hasActiveSessionInPlan(planId)) {
+            throw new IllegalStateException("当前方案有菜谱正在制作中，请先结束制作");
+        }
     }
 
     private Set<String> collectPlanImageFileNames(long planId) {
@@ -609,6 +922,12 @@ public class PlanRepository {
         public long selectedPlanId;
         public List<Category> categories;
         public List<Recipe> recipes;
+    }
+
+    public static class PlanImpact {
+        public int categoryCount;
+        public int recipeCount;
+        public int imageCount;
     }
 }
 
@@ -973,6 +1292,29 @@ public class RecipeRepository {
 }
 
 
+===== D:\work\codex_data\my\my-food\android\app\src\main\java\com\freecat\myrecipe\db\dao\ActiveTimerDao.java =====
+package com.freecat.myrecipe.db.dao;
+
+import androidx.room.Dao;
+import androidx.room.Insert;
+import androidx.room.OnConflictStrategy;
+import androidx.room.Query;
+
+import com.freecat.myrecipe.db.entity.ActiveTimer;
+
+@Dao
+public interface ActiveTimerDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    void upsert(ActiveTimer timer);
+
+    @Query("SELECT * FROM active_timers WHERE id = 1 LIMIT 1")
+    ActiveTimer findTimer();
+
+    @Query("DELETE FROM active_timers WHERE id = 1")
+    void clearTimer();
+}
+
+
 ===== D:\work\codex_data\my\my-food\android\app\src\main\java\com\freecat\myrecipe\db\dao\CategoryDao.java =====
 package com.freecat.myrecipe.db.dao;
 
@@ -1017,17 +1359,31 @@ public interface CategoryDao {
 package com.freecat.myrecipe.db.dao;
 
 import androidx.room.Dao;
+import androidx.room.Insert;
+import androidx.room.OnConflictStrategy;
 import androidx.room.Query;
 
 import com.freecat.myrecipe.db.entity.CookingSession;
 
 @Dao
 public interface CookingSessionDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    void upsert(CookingSession session);
+
+    @Query("SELECT * FROM cooking_sessions WHERE id = 1 LIMIT 1")
+    CookingSession findSession();
+
     @Query("SELECT * FROM cooking_sessions WHERE status = 'active' LIMIT 1")
     CookingSession findActiveSession();
 
     @Query("SELECT EXISTS(SELECT 1 FROM cooking_sessions WHERE recipeId = :recipeId AND status = 'active')")
     boolean isRecipeInActiveSession(long recipeId);
+
+    @Query("SELECT EXISTS(SELECT 1 FROM cooking_sessions INNER JOIN recipes ON recipes.id = cooking_sessions.recipeId WHERE cooking_sessions.status = 'active' AND recipes.planId = :planId)")
+    boolean hasActiveSessionInPlan(long planId);
+
+    @Query("DELETE FROM cooking_sessions WHERE id = 1")
+    void clearSession();
 }
 
 
@@ -1345,6 +1701,7 @@ import androidx.room.Room;
 import androidx.room.RoomDatabase;
 
 import com.freecat.myrecipe.db.dao.CategoryDao;
+import com.freecat.myrecipe.db.dao.ActiveTimerDao;
 import com.freecat.myrecipe.db.dao.CookingSessionDao;
 import com.freecat.myrecipe.db.dao.IngredientDao;
 import com.freecat.myrecipe.db.dao.PlanDao;
@@ -1377,6 +1734,8 @@ public abstract class AppDatabase extends RoomDatabase {
 
     public abstract CookingSessionDao cookingSessionDao();
 
+    public abstract ActiveTimerDao activeTimerDao();
+
     public static AppDatabase getInstance(Context context) {
         if (instance == null) {
             synchronized (AppDatabase.class) {
@@ -1387,6 +1746,384 @@ public abstract class AppDatabase extends RoomDatabase {
             }
         }
         return instance;
+    }
+}
+
+
+===== D:\work\codex_data\my\my-food\android\app\src\main\java\com\freecat\myrecipe\timer\BootCompletedReceiver.java =====
+package com.freecat.myrecipe.timer;
+
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+
+public class BootCompletedReceiver extends BroadcastReceiver {
+    @Override
+    public void onReceive(Context context, Intent intent) {
+        if (Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())) {
+            final PendingResult pendingResult = goAsync();
+            final Context applicationContext = context.getApplicationContext();
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        new RecipeTimerManager(applicationContext).restoreOnDeviceBoot();
+                    } finally {
+                        pendingResult.finish();
+                    }
+                }
+            }).start();
+        }
+    }
+}
+
+
+===== D:\work\codex_data\my\my-food\android\app\src\main\java\com\freecat\myrecipe\timer\RecipeTimerManager.java =====
+package com.freecat.myrecipe.timer;
+
+import android.Manifest;
+import android.app.AlarmManager;
+import android.app.PendingIntent;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.os.Build;
+import android.provider.Settings;
+
+import androidx.core.content.ContextCompat;
+
+import com.freecat.myrecipe.db.AppDatabase;
+import com.freecat.myrecipe.db.entity.ActiveTimer;
+import com.freecat.myrecipe.db.entity.Recipe;
+
+public class RecipeTimerManager {
+    public static final String ACTION_TIMER_ALARM = "com.freecat.myrecipe.TIMER_ALARM";
+    private final Context context;
+    private final AppDatabase database;
+    private final AlarmManager alarmManager;
+    private final TimerNotificationHelper notificationHelper;
+
+    public RecipeTimerManager(Context context) {
+        this.context = context.getApplicationContext();
+        database = AppDatabase.getInstance(context);
+        alarmManager = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+        notificationHelper = new TimerNotificationHelper(context);
+    }
+
+    public ActiveTimer startTimer(long recipeId, Long stepId, String label, long durationSeconds) {
+        if (durationSeconds < 1 || durationSeconds > 86400) {
+            throw new IllegalArgumentException("计时需在1秒至24小时之间");
+        }
+        ensureTimerPermissions();
+        cancelAlarm();
+        ActiveTimer timer = new ActiveTimer();
+        timer.id = 1;
+        timer.recipeId = recipeId;
+        timer.stepId = stepId;
+        timer.label = label == null ? "倒计时" : label;
+        timer.endsAt = System.currentTimeMillis() + durationSeconds * 1000L;
+        timer.remainingWhenPaused = 0L;
+        timer.status = "running";
+        database.activeTimerDao().upsert(timer);
+        schedule(timer);
+        return timer;
+    }
+
+    public ActiveTimer pauseTimer() {
+        ActiveTimer timer = requiredTimer();
+        if (!"running".equals(timer.status)) {
+            return timer;
+        }
+        timer.remainingWhenPaused = Math.max(0L, timer.endsAt - System.currentTimeMillis());
+        timer.endsAt = 0L;
+        timer.status = "paused";
+        cancelAlarm();
+        database.activeTimerDao().upsert(timer);
+        return timer;
+    }
+
+    public ActiveTimer resumeTimer() {
+        ActiveTimer timer = requiredTimer();
+        if (!"paused".equals(timer.status)) {
+            return timer;
+        }
+        ensureTimerPermissions();
+        if (timer.remainingWhenPaused < 1) {
+            throw new IllegalStateException("倒计时已结束");
+        }
+        timer.endsAt = System.currentTimeMillis() + timer.remainingWhenPaused;
+        timer.remainingWhenPaused = 0L;
+        timer.status = "running";
+        database.activeTimerDao().upsert(timer);
+        schedule(timer);
+        return timer;
+    }
+
+    public void cancelTimer() {
+        cancelAlarm();
+        database.activeTimerDao().clearTimer();
+    }
+
+    public void restoreOnAppStart() {
+        restore();
+    }
+
+    public void restoreOnDeviceBoot() {
+        restore();
+    }
+
+    public void onAlarmExpired() {
+        ActiveTimer timer = database.activeTimerDao().findTimer();
+        if (timer == null || !"running".equals(timer.status)) {
+            return;
+        }
+        if (timer.endsAt > System.currentTimeMillis()) {
+            schedule(timer);
+            return;
+        }
+        timer.status = "completed";
+        timer.endsAt = 0L;
+        timer.remainingWhenPaused = 0L;
+        database.activeTimerDao().upsert(timer);
+        Recipe recipe = database.recipeDao().findById(timer.recipeId);
+        notificationHelper.notifyTimerFinished(recipe == null ? "蓝味食笺" : recipe.title, timer.label);
+    }
+
+    public TimerPermissionState getPermissionState() {
+        TimerPermissionState state = new TimerPermissionState();
+        state.notificationGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
+                || ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
+        state.exactAlarmGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.S
+                || (alarmManager != null && alarmManager.canScheduleExactAlarms());
+        return state;
+    }
+
+    public void openNotificationSettings() {
+        Intent intent = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+        intent.putExtra(Settings.EXTRA_APP_PACKAGE, context.getPackageName());
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        context.startActivity(intent);
+    }
+
+    public void openExactAlarmSettings() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            return;
+        }
+        Intent intent = new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        context.startActivity(intent);
+    }
+
+    public long getRemainingMillis(ActiveTimer timer) {
+        if (timer == null) {
+            return 0L;
+        }
+        if ("paused".equals(timer.status)) {
+            return timer.remainingWhenPaused;
+        }
+        if ("running".equals(timer.status)) {
+            return Math.max(0L, timer.endsAt - System.currentTimeMillis());
+        }
+        return 0L;
+    }
+
+    private void restore() {
+        ActiveTimer timer = database.activeTimerDao().findTimer();
+        if (timer == null || !"running".equals(timer.status)) {
+            return;
+        }
+        if (timer.endsAt <= System.currentTimeMillis()) {
+            timer.status = "completed";
+            timer.endsAt = 0L;
+            timer.remainingWhenPaused = 0L;
+            database.activeTimerDao().upsert(timer);
+            return;
+        }
+        if (getPermissionState().exactAlarmGranted) {
+            schedule(timer);
+        }
+    }
+
+    private void ensureTimerPermissions() {
+        TimerPermissionState state = getPermissionState();
+        if (!state.notificationGranted) {
+            throw new IllegalStateException("需要通知权限后才能启动倒计时");
+        }
+        if (!state.exactAlarmGranted) {
+            throw new IllegalStateException("需要精确闹钟权限后才能启动倒计时");
+        }
+    }
+
+    private ActiveTimer requiredTimer() {
+        ActiveTimer timer = database.activeTimerDao().findTimer();
+        if (timer == null || "completed".equals(timer.status)) {
+            throw new IllegalStateException("当前没有可操作的倒计时");
+        }
+        return timer;
+    }
+
+    private void schedule(ActiveTimer timer) {
+        if (alarmManager == null) {
+            throw new IllegalStateException("设备不支持倒计时提醒");
+        }
+        alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, timer.endsAt, alarmPendingIntent());
+    }
+
+    private void cancelAlarm() {
+        if (alarmManager != null) {
+            alarmManager.cancel(alarmPendingIntent());
+        }
+    }
+
+    private PendingIntent alarmPendingIntent() {
+        Intent intent = new Intent(context, TimerAlarmReceiver.class);
+        intent.setAction(ACTION_TIMER_ALARM);
+        return PendingIntent.getBroadcast(context, 1, intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    public static class TimerPermissionState {
+        public boolean notificationGranted;
+        public boolean exactAlarmGranted;
+    }
+}
+
+
+===== D:\work\codex_data\my\my-food\android\app\src\main\java\com\freecat\myrecipe\timer\TimerAlarmReceiver.java =====
+package com.freecat.myrecipe.timer;
+
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.os.PowerManager;
+
+public class TimerAlarmReceiver extends BroadcastReceiver {
+    @Override
+    public void onReceive(Context context, Intent intent) {
+        if (!RecipeTimerManager.ACTION_TIMER_ALARM.equals(intent.getAction())) {
+            return;
+        }
+        final PendingResult pendingResult = goAsync();
+        final Context applicationContext = context.getApplicationContext();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                PowerManager powerManager = (PowerManager) applicationContext.getSystemService(Context.POWER_SERVICE);
+                PowerManager.WakeLock wakeLock = powerManager == null ? null
+                        : powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "BlueFlavorRecipe:TimerAlarm");
+                if (wakeLock != null) {
+                    wakeLock.acquire(10_000L);
+                }
+                try {
+                    new RecipeTimerManager(applicationContext).onAlarmExpired();
+                } finally {
+                    if (wakeLock != null && wakeLock.isHeld()) {
+                        wakeLock.release();
+                    }
+                    pendingResult.finish();
+                }
+            }
+        }).start();
+    }
+}
+
+
+===== D:\work\codex_data\my\my-food\android\app\src\main\java\com\freecat\myrecipe\timer\TimerNotificationHelper.java =====
+package com.freecat.myrecipe.timer;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.media.Ringtone;
+import android.media.RingtoneManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.os.VibratorManager;
+
+import androidx.core.content.ContextCompat;
+
+import com.freecat.myrecipe.MainActivity;
+
+public class TimerNotificationHelper {
+    public static final String CHANNEL_ID = "cooking_timer";
+    private static final int NOTIFICATION_ID = 1001;
+    private final Context context;
+
+    public TimerNotificationHelper(Context context) {
+        this.context = context.getApplicationContext();
+    }
+
+    public void notifyTimerFinished(String recipeTitle, String label) {
+        createChannel();
+        Intent intent = new Intent(context, MainActivity.class);
+        intent.putExtra(MainActivity.EXTRA_OPEN_COOKING, true);
+        intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        PendingIntent pendingIntent = PendingIntent.getActivity(
+                context,
+                1,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? new Notification.Builder(context, CHANNEL_ID)
+                : new Notification.Builder(context);
+        Notification notification = builder
+                .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                .setContentTitle(recipeTitle == null || recipeTitle.length() == 0 ? "蓝味食笺" : recipeTitle)
+                .setContentText((label == null || label.length() == 0 ? "倒计时" : label) + "已完成")
+                .setContentIntent(pendingIntent)
+                .setAutoCancel(true)
+                .setPriority(Notification.PRIORITY_HIGH)
+                .build();
+        NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (manager != null && (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
+                || ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS)
+                == PackageManager.PERMISSION_GRANTED)) {
+            manager.notify(NOTIFICATION_ID, notification);
+        }
+        playAlert();
+    }
+
+    private void createChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            return;
+        }
+        NotificationChannel channel = new NotificationChannel(
+                CHANNEL_ID,
+                "烹饪倒计时",
+                NotificationManager.IMPORTANCE_HIGH);
+        channel.enableVibration(true);
+        NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (manager != null) {
+            manager.createNotificationChannel(channel);
+        }
+    }
+
+    private void playAlert() {
+        try {
+            Uri soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+            Ringtone ringtone = RingtoneManager.getRingtone(context, soundUri);
+            if (ringtone != null) {
+                ringtone.play();
+            }
+        } catch (Exception ignored) {
+            // 系统提示音不可用时仍保留通知与震动。
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            VibratorManager manager = (VibratorManager) context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
+            if (manager != null) {
+                manager.getDefaultVibrator().vibrate(VibrationEffect.createOneShot(500, VibrationEffect.DEFAULT_AMPLITUDE));
+            }
+        } else {
+            Vibrator vibrator = (Vibrator) context.getSystemService(Context.VIBRATOR_SERVICE);
+            if (vibrator != null) {
+                vibrator.vibrate(500);
+            }
+        }
     }
 }
 
@@ -1557,8 +2294,14 @@ public class ImageStorageHelper {
 package com.freecat.myrecipe;
 
 import android.annotation.SuppressLint;
+import android.Manifest;
+import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Build;
+import android.provider.Settings;
+import android.view.WindowManager;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
@@ -1567,31 +2310,60 @@ import android.webkit.WebViewClient;
 import androidx.annotation.Nullable;
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.PickVisualMediaRequest;
 import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.core.content.ContextCompat;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.webkit.WebViewAssetLoader;
 
 import com.freecat.myrecipe.bridge.AndroidBridge;
 import com.freecat.myrecipe.data.PlanRepository;
 import com.freecat.myrecipe.data.RecipeRepository;
+import com.freecat.myrecipe.data.CookingRepository;
+import com.freecat.myrecipe.timer.RecipeTimerManager;
 
 import java.io.File;
 
 public class MainActivity extends AppCompatActivity {
+    public static final String EXTRA_OPEN_COOKING = "openCooking";
+    private static final String PENDING_IMAGE_CALLBACK_ID = "pendingImageCallbackId";
     private WebView webView;
     private AndroidBridge androidBridge;
-    private ActivityResultLauncher<String> imagePickerLauncher;
+    private ActivityResultLauncher<PickVisualMediaRequest> imagePickerLauncher;
+    private ActivityResultLauncher<String> notificationPermissionLauncher;
     private String pendingImageCallbackId;
+    private boolean pendingOpenCooking;
+    private boolean keepScreenOnRequested;
 
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         imagePickerLauncher = registerForActivityResult(
-                new ActivityResultContracts.GetContent(),
+                new ActivityResultContracts.PickVisualMedia(),
                 this::onImageSelected);
+        notificationPermissionLauncher = registerForActivityResult(
+                new ActivityResultContracts.RequestPermission(),
+                granted -> {
+                    if (!granted) {
+                        new RecipeTimerManager(this).openNotificationSettings();
+                    }
+                });
+        pendingImageCallbackId = savedInstanceState == null
+                ? null
+                : savedInstanceState.getString(PENDING_IMAGE_CALLBACK_ID);
+        pendingOpenCooking = getIntent().getBooleanExtra(EXTRA_OPEN_COOKING, false);
         webView = new WebView(this);
         setContentView(webView);
+        ViewCompat.setOnApplyWindowInsetsListener(webView, (view, windowInsets) -> {
+            androidx.core.graphics.Insets systemBars = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars());
+            view.setPadding(systemBars.left, systemBars.top, systemBars.right, systemBars.bottom);
+            return windowInsets;
+        });
+        ViewCompat.requestApplyInsets(webView);
         configureWebView();
+        new Thread(() -> new RecipeTimerManager(this).restoreOnAppStart()).start();
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
@@ -1620,12 +2392,32 @@ public class MainActivity extends AppCompatActivity {
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 return assetLoader.shouldInterceptRequest(request.getUrl());
             }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                openCookingPageIfNeeded();
+            }
         });
+        RecipeRepository recipeRepository = new RecipeRepository(this);
+        RecipeTimerManager timerManager = new RecipeTimerManager(this);
         androidBridge = new AndroidBridge(
                 webView,
                 new PlanRepository(this),
-                new RecipeRepository(this),
-                this::pickImage);
+                recipeRepository,
+                new CookingRepository(this, recipeRepository, timerManager),
+                timerManager,
+                this::pickImage,
+                new AndroidBridge.UiActions() {
+                    @Override
+                    public void setKeepScreenOn(boolean enable) {
+                        MainActivity.this.setKeepScreenOn(enable);
+                    }
+
+                    @Override
+                    public void requestTimerPermissions() {
+                        MainActivity.this.requestTimerPermissions();
+                    }
+                });
         webView.addJavascriptInterface(androidBridge, "AndroidBridge");
         webView.loadUrl("https://appassets.androidplatform.net/assets/web/index.html");
     }
@@ -1637,7 +2429,9 @@ public class MainActivity extends AppCompatActivity {
                 return;
             }
             pendingImageCallbackId = callbackId;
-            imagePickerLauncher.launch("image/*");
+            imagePickerLauncher.launch(new PickVisualMediaRequest.Builder()
+                    .setMediaType(ActivityResultContracts.PickVisualMedia.ImageOnly.INSTANCE)
+                    .build());
         });
     }
 
@@ -1651,7 +2445,75 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putString(PENDING_IMAGE_CALLBACK_ID, pendingImageCallbackId);
+    }
+
+    public void setKeepScreenOn(boolean enable) {
+        keepScreenOnRequested = enable;
+        runOnUiThread(() -> {
+            if (enable) {
+                getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            } else {
+                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            }
+        });
+    }
+
+    @Override
+    protected void onPause() {
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        super.onPause();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (keepScreenOnRequested) {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
+    }
+
+    private void requestTimerPermissions() {
+        runOnUiThread(() -> {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                    && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                    != PackageManager.PERMISSION_GRANTED) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS);
+                return;
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                RecipeTimerManager timerManager = new RecipeTimerManager(this);
+                if (!timerManager.getPermissionState().exactAlarmGranted) {
+                    Intent intent = new Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM);
+                    startActivity(intent);
+                }
+            }
+        });
+    }
+
+    private void openCookingPageIfNeeded() {
+        if (!pendingOpenCooking || webView == null) {
+            return;
+        }
+        pendingOpenCooking = false;
+        webView.evaluateJavascript("window.location.hash='#/cooking';", null);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (intent.getBooleanExtra(EXTRA_OPEN_COOKING, false)) {
+            pendingOpenCooking = true;
+            openCookingPageIfNeeded();
+        }
+    }
+
+    @Override
     protected void onDestroy() {
+        setKeepScreenOn(false);
         if (androidBridge != null) {
             androidBridge.close();
         }
@@ -1735,6 +2597,7 @@ import PlanManagePage from '../views/PlanManagePage.vue'
 import CategoryManagePage from '../views/CategoryManagePage.vue'
 import RecipeEditPage from '../views/RecipeEditPage.vue'
 import RecipeDetailPage from '../views/RecipeDetailPage.vue'
+import CookingSessionPage from '../views/CookingSessionPage.vue'
 
 const router = createRouter({
   history: createWebHashHistory(),
@@ -1744,7 +2607,8 @@ const router = createRouter({
     { path: '/categories', name: 'categories', component: CategoryManagePage },
     { path: '/recipe/new', name: 'recipe-new', component: RecipeEditPage },
     { path: '/recipe/:id/edit', name: 'recipe-edit', component: RecipeEditPage },
-    { path: '/recipe/:id', name: 'recipe-detail', component: RecipeDetailPage }
+    { path: '/recipe/:id', name: 'recipe-detail', component: RecipeDetailPage },
+    { path: '/cooking', name: 'cooking', component: CookingSessionPage }
   ]
 })
 
@@ -1760,6 +2624,10 @@ const state = reactive({
   categories: [],
   recipes: [],
   selectedPlanId: 0,
+  activeCooking: null,
+  activeTimer: null,
+  timerRemainingMillis: 0,
+  timerPermissions: null,
   loading: false,
   initialized: false
 })
@@ -1772,10 +2640,18 @@ function applyBootstrap(payload) {
   state.initialized = true
 }
 
+function applyCookingState(payload) {
+  state.activeCooking = payload?.session ? payload : null
+  state.activeTimer = payload?.activeTimer || null
+  state.timerRemainingMillis = Number(payload?.remainingMillis || 0)
+  state.timerPermissions = payload?.permissions || null
+}
+
 async function refresh() {
   state.loading = true
   try {
     applyBootstrap(await callNative('getBootstrapState'))
+    applyCookingState(await callNative('getCookingState'))
   } finally {
     state.loading = false
   }
@@ -1784,6 +2660,12 @@ async function refresh() {
 async function mutate(method, payload) {
   await callNative(method, payload)
   await refresh()
+}
+
+async function mutateCooking(method, payload = {}) {
+  const result = await callNative(method, payload)
+  applyCookingState(result)
+  return result
 }
 
 export function useAppStore() {
@@ -1800,6 +2682,7 @@ export function useAppStore() {
     renameCategory: (categoryId, name) => mutate('renameCategory', { categoryId, name }),
     deleteCategory: (categoryId) => mutate('deleteCategory', { categoryId }),
     getPlanRecipeCount: (planId) => callNative('getPlanRecipeCount', { planId }),
+    getPlanImpact: (planId) => callNative('getPlanImpact', { planId }),
     getCategoryRecipeCount: (categoryId) => callNative('getCategoryRecipeCount', { categoryId }),
     getRecipeDetail: (recipeId) => callNative('getRecipeDetail', { recipeId }),
     async saveRecipe(recipe) {
@@ -1815,7 +2698,21 @@ export function useAppStore() {
         keyword
       })
     },
-    pickAndCompressImage: () => callNative('pickAndCompressImage')
+    pickAndCompressImage: () => callNative('pickAndCompressImage'),
+    getCookingState: async () => {
+      const result = await callNative('getCookingState')
+      applyCookingState(result)
+      return result
+    },
+    startCooking: (recipeId, replaceExisting = false) => mutateCooking('startCooking', { recipeId, replaceExisting }),
+    updateCookingProgress: (checkedIngredientIds, completedStepIds) => mutateCooking('updateCookingProgress', { checkedIngredientIds, completedStepIds }),
+    finishCooking: () => mutateCooking('finishCooking'),
+    startTimer: (payload) => mutateCooking('startTimer', payload),
+    pauseTimer: () => mutateCooking('pauseTimer'),
+    resumeTimer: () => mutateCooking('resumeTimer'),
+    cancelTimer: () => mutateCooking('cancelTimer'),
+    setKeepScreenOn: (enabled) => callNative('setKeepScreenOn', { enabled }),
+    requestTimerPermissions: () => callNative('requestTimerPermissions')
   }
 }
 
@@ -1830,7 +2727,9 @@ const mockState = {
   recipes: [],
   ingredients: [],
   steps: [],
-  selectedPlanId: 0
+  selectedPlanId: 0,
+  cookingSession: null,
+  activeTimer: null
 }
 
 function nextId() {
@@ -1912,8 +2811,37 @@ function recipeDetail(recipeId) {
     recipe,
     ingredients: mockState.ingredients.filter((item) => item.recipeId === recipe.id).sort((left, right) => left.sortOrder - right.sortOrder),
     steps: mockState.steps.filter((item) => item.recipeId === recipe.id).sort((left, right) => left.stepNumber - right.stepNumber),
-    cooking: false
+    cooking: mockState.cookingSession?.recipeId === recipe.id
   })
+}
+
+function mockCookingState() {
+  const timer = mockState.activeTimer
+  let remainingMillis = 0
+  if (timer?.status === 'running') {
+    remainingMillis = Math.max(0, timer.endsAt - Date.now())
+    if (remainingMillis === 0) {
+      timer.status = 'completed'
+      timer.endsAt = 0
+      timer.remainingWhenPaused = 0
+    }
+  } else if (timer?.status === 'paused') {
+    remainingMillis = timer.remainingWhenPaused
+  }
+  return clone({
+    session: mockState.cookingSession,
+    recipeDetail: mockState.cookingSession ? recipeDetail(mockState.cookingSession.recipeId) : null,
+    checkedIngredientIds: mockState.cookingSession?.checkedIngredientIdsJson || [],
+    completedStepIds: mockState.cookingSession?.completedStepIdsJson || [],
+    activeTimer: timer,
+    remainingMillis,
+    permissions: { notificationGranted: true, exactAlarmGranted: true }
+  })
+}
+
+function requireMockCookingSession() {
+  if (!mockState.cookingSession) throw new Error('当前没有进行中的制作')
+  return mockState.cookingSession
 }
 
 function normalizeCookTime(value) {
@@ -1961,6 +2889,7 @@ function saveMockRecipe(payload) {
   const now = Date.now()
   const recipeId = Number(payload.id || 0)
   const recipe = recipeId ? getMockRecipe(recipeId) : { id: nextId(), planId: plan.id }
+  if (recipeId && mockState.cookingSession?.recipeId === recipeId) throw new Error('正在制作的菜谱不可编辑或删除')
   if (recipe.planId !== plan.id) throw new Error('不能将菜谱移动到其他方案')
   recipe.categoryId = category.id
   recipe.title = title
@@ -2033,6 +2962,10 @@ function callMock(method, payload) {
   if (method === 'deletePlan') {
     if (mockState.plans.length <= 1) throw new Error('至少保留一个方案')
     const plan = getMockPlan(payload.planId)
+    if (mockState.cookingSession && mockState.cookingSession.recipeId
+      && getMockRecipe(mockState.cookingSession.recipeId).planId === plan.id) {
+      throw new Error('当前方案有菜谱正在制作中，请先结束制作')
+    }
     const recipeIds = mockState.recipes.filter((item) => item.planId === plan.id).map((item) => item.id)
     mockState.plans = mockState.plans.filter((item) => item.id !== plan.id)
     mockState.categories = mockState.categories.filter((item) => item.planId !== plan.id)
@@ -2044,6 +2977,10 @@ function callMock(method, payload) {
   }
   if (method === 'clearPlan') {
     const plan = getMockPlan(payload.planId)
+    if (mockState.cookingSession && mockState.cookingSession.recipeId
+      && getMockRecipe(mockState.cookingSession.recipeId).planId === plan.id) {
+      throw new Error('当前方案有菜谱正在制作中，请先结束制作')
+    }
     const recipeIds = mockState.recipes.filter((item) => item.planId === plan.id).map((item) => item.id)
     mockState.recipes = mockState.recipes.filter((item) => item.planId !== plan.id)
     mockState.ingredients = mockState.ingredients.filter((item) => !recipeIds.includes(item.recipeId))
@@ -2080,6 +3017,18 @@ function callMock(method, payload) {
     getMockPlan(payload.planId)
     return mockState.recipes.filter((recipe) => recipe.planId === Number(payload.planId)).length
   }
+  if (method === 'getPlanImpact') {
+    const plan = getMockPlan(payload.planId)
+    const recipeIds = mockState.recipes.filter((recipe) => recipe.planId === plan.id).map((recipe) => recipe.id)
+    const imageNames = new Set()
+    mockState.recipes.filter((recipe) => recipe.planId === plan.id && recipe.coverImage).forEach((recipe) => imageNames.add(recipe.coverImage))
+    mockState.steps.filter((step) => recipeIds.includes(step.recipeId) && step.stepImage).forEach((step) => imageNames.add(step.stepImage))
+    return {
+      categoryCount: mockState.categories.filter((category) => category.planId === plan.id).length,
+      recipeCount: recipeIds.length,
+      imageCount: imageNames.size
+    }
+  }
   if (method === 'getCategoryRecipeCount') {
     getMockCategory(payload.categoryId)
     return mockState.recipes.filter((recipe) => recipe.categoryId === Number(payload.categoryId)).length
@@ -2088,6 +3037,7 @@ function callMock(method, payload) {
   if (method === 'saveRecipe') return saveMockRecipe(payload)
   if (method === 'deleteRecipe') {
     const recipe = getMockRecipe(payload.recipeId)
+    if (mockState.cookingSession?.recipeId === recipe.id) throw new Error('正在制作的菜谱不可编辑或删除')
     mockState.recipes = mockState.recipes.filter((item) => item.id !== recipe.id)
     mockState.ingredients = mockState.ingredients.filter((item) => item.recipeId !== recipe.id)
     mockState.steps = mockState.steps.filter((item) => item.recipeId !== recipe.id)
@@ -2106,6 +3056,79 @@ function callMock(method, payload) {
     }).sort((left, right) => right.updatedAt - left.updatedAt))
   }
   if (method === 'pickAndCompressImage') return pickMockImage()
+  if (method === 'getCookingState') return mockCookingState()
+  if (method === 'startCooking') {
+    const recipe = getMockRecipe(payload.recipeId)
+    if (mockState.cookingSession && mockState.cookingSession.recipeId !== recipe.id) {
+      if (!payload.replaceExisting) throw new Error(`当前正在制作《${getMockRecipe(mockState.cookingSession.recipeId).title}》，请确认切换`)
+      mockState.activeTimer = null
+    }
+    if (!mockState.cookingSession || mockState.cookingSession.recipeId !== recipe.id) {
+      mockState.cookingSession = {
+        id: 1,
+        recipeId: recipe.id,
+        checkedIngredientIdsJson: [],
+        completedStepIdsJson: [],
+        startedAt: now,
+        status: 'active'
+      }
+    }
+    return mockCookingState()
+  }
+  if (method === 'updateCookingProgress') {
+    const session = requireMockCookingSession()
+    session.checkedIngredientIdsJson = Array.isArray(payload.checkedIngredientIds) ? payload.checkedIngredientIds.map(Number) : []
+    session.completedStepIdsJson = Array.isArray(payload.completedStepIds) ? payload.completedStepIds.map(Number) : []
+    return mockCookingState()
+  }
+  if (method === 'finishCooking') {
+    mockState.cookingSession = null
+    mockState.activeTimer = null
+    return mockCookingState()
+  }
+  if (method === 'startTimer') {
+    const session = requireMockCookingSession()
+    const durationSeconds = Number(payload.durationSeconds)
+    if (session.recipeId !== Number(payload.recipeId)) throw new Error('计时菜谱无效')
+    if (!Number.isInteger(durationSeconds) || durationSeconds < 1 || durationSeconds > 86400) throw new Error('计时需在1秒至24小时之间')
+    mockState.activeTimer = {
+      id: 1,
+      recipeId: session.recipeId,
+      stepId: payload.stepId || null,
+      label: String(payload.label || '倒计时'),
+      endsAt: now + durationSeconds * 1000,
+      remainingWhenPaused: 0,
+      status: 'running'
+    }
+    return mockCookingState()
+  }
+  if (method === 'pauseTimer') {
+    const timer = mockState.activeTimer
+    if (!timer || timer.status === 'completed') throw new Error('当前没有可操作的倒计时')
+    if (timer.status === 'running') {
+      timer.remainingWhenPaused = Math.max(0, timer.endsAt - now)
+      timer.endsAt = 0
+      timer.status = 'paused'
+    }
+    return mockCookingState()
+  }
+  if (method === 'resumeTimer') {
+    const timer = mockState.activeTimer
+    if (!timer || timer.status === 'completed') throw new Error('当前没有可操作的倒计时')
+    if (timer.status === 'paused') {
+      if (timer.remainingWhenPaused < 1) throw new Error('倒计时已结束')
+      timer.endsAt = now + timer.remainingWhenPaused
+      timer.remainingWhenPaused = 0
+      timer.status = 'running'
+    }
+    return mockCookingState()
+  }
+  if (method === 'cancelTimer') {
+    mockState.activeTimer = null
+    return mockCookingState()
+  }
+  if (method === 'setKeepScreenOn') return true
+  if (method === 'requestTimerPermissions') return { notificationGranted: true, exactAlarmGranted: true }
   throw new Error(`暂不支持 ${method}`)
 }
 
@@ -2267,9 +3290,257 @@ async function deleteCategory(category) {
 </style>
 
 
+===== D:\work\codex_data\my\my-food\frontend\src\views\CookingSessionPage.vue =====
+<script setup>
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { showConfirmDialog, showFailToast, showToast } from 'vant'
+import { useRouter } from 'vue-router'
+import { imageUrl } from '../utils/bridge'
+import { useAppStore } from '../stores/app'
+
+const router = useRouter()
+const store = useAppStore()
+const loading = ref(true)
+const savingProgress = ref(false)
+
+const cooking = computed(() => store.state.activeCooking)
+const detail = computed(() => cooking.value?.recipeDetail || null)
+const recipe = computed(() => detail.value?.recipe || null)
+const checkedIngredientIds = computed(() => cooking.value?.checkedIngredientIds || [])
+const completedStepIds = computed(() => cooking.value?.completedStepIds || [])
+const activeTimer = computed(() => store.state.activeTimer)
+const hasActiveTimer = computed(() => activeTimer.value && activeTimer.value.status !== 'completed')
+const hasTimerNotice = computed(() => Boolean(activeTimer.value))
+
+let stateTimer = null
+
+function includesId(ids, id) {
+  return ids.map(Number).includes(Number(id))
+}
+
+function formatClock(milliseconds) {
+  const totalSeconds = Math.max(0, Math.ceil(Number(milliseconds || 0) / 1000))
+  const hours = Math.floor(totalSeconds / 3600)
+  const minutes = Math.floor((totalSeconds % 3600) / 60)
+  const seconds = totalSeconds % 60
+  const minuteText = String(minutes).padStart(2, '0')
+  const secondText = String(seconds).padStart(2, '0')
+  return hours ? `${String(hours).padStart(2, '0')}:${minuteText}:${secondText}` : `${minuteText}:${secondText}`
+}
+
+function formatPreset(seconds) {
+  const total = Number(seconds || 0)
+  const minutes = Math.floor(total / 60)
+  const remain = total % 60
+  if (!minutes) return `${remain} 秒`
+  return remain ? `${minutes} 分 ${remain} 秒` : `${minutes} 分钟`
+}
+
+async function refreshCooking() {
+  try {
+    const payload = await store.getCookingState()
+    if (!payload.session) router.replace('/')
+  } catch (error) {
+    showFailToast(error.message || '读取制作状态失败')
+  }
+}
+
+async function saveProgress(ingredients, steps) {
+  if (savingProgress.value) return
+  savingProgress.value = true
+  try {
+    await store.updateCookingProgress(ingredients, steps)
+  } catch (error) {
+    showFailToast(error.message || '保存进度失败')
+  } finally {
+    savingProgress.value = false
+  }
+}
+
+function toggleIngredient(id) {
+  const next = checkedIngredientIds.value.slice()
+  const index = next.map(Number).indexOf(Number(id))
+  if (index >= 0) next.splice(index, 1)
+  else next.push(id)
+  saveProgress(next, completedStepIds.value)
+}
+
+function toggleStep(id) {
+  const next = completedStepIds.value.slice()
+  const index = next.map(Number).indexOf(Number(id))
+  if (index >= 0) next.splice(index, 1)
+  else next.push(id)
+  saveProgress(checkedIngredientIds.value, next)
+}
+
+async function startStepTimer(step) {
+  if (!recipe.value || !step.timerSeconds) return
+  try {
+    if (!store.state.timerPermissions?.notificationGranted || !store.state.timerPermissions?.exactAlarmGranted) {
+      await showConfirmDialog({ title: '需要计时权限', message: '启动倒计时需要通知与精确闹钟权限，请在系统设置中授权。', confirmButtonText: '去授权' })
+      await store.requestTimerPermissions()
+      return
+    }
+    if (hasActiveTimer.value) {
+      await showConfirmDialog({ title: '替换倒计时', message: '启动新计时将取消当前倒计时。', confirmButtonText: '替换' })
+    }
+    await store.startTimer({
+      recipeId: recipe.value.id,
+      stepId: step.id,
+      label: `第${step.stepNumber}步计时`,
+      durationSeconds: step.timerSeconds
+    })
+  } catch (error) {
+    if (error?.message) showFailToast(error.message)
+  }
+}
+
+async function finishCooking() {
+  try {
+    await showConfirmDialog({ title: '结束制作', message: '结束后将清空本次勾选进度与倒计时。', confirmButtonText: '结束制作' })
+    const recipeId = recipe.value?.id
+    await store.finishCooking()
+    await store.setKeepScreenOn(false)
+    router.replace(recipeId ? `/recipe/${recipeId}` : '/')
+  } catch (error) {
+    if (error?.message) showFailToast(error.message)
+  }
+}
+
+async function toggleTimer() {
+  try {
+    if (activeTimer.value?.status === 'running') await store.pauseTimer()
+    else await store.resumeTimer()
+  } catch (error) {
+    showFailToast(error.message || '倒计时操作失败')
+  }
+}
+
+async function cancelTimer() {
+  try {
+    await store.cancelTimer()
+    showToast('倒计时已取消')
+  } catch (error) {
+    showFailToast(error.message || '取消倒计时失败')
+  }
+}
+
+async function acknowledgeTimer() {
+  try {
+    await store.cancelTimer()
+  } catch (error) {
+    showFailToast(error.message || '关闭完成提示失败')
+  }
+}
+
+onMounted(async () => {
+  try {
+    await store.setKeepScreenOn(true)
+    await refreshCooking()
+  } finally {
+    loading.value = false
+  }
+  stateTimer = window.setInterval(refreshCooking, 1000)
+})
+
+onBeforeUnmount(() => {
+  if (stateTimer) window.clearInterval(stateTimer)
+  store.setKeepScreenOn(false).catch(() => {})
+})
+</script>
+
+<template>
+  <section class="page cooking-page">
+    <van-nav-bar :title="recipe?.title || '制作中'" left-arrow @click-left="router.back()">
+      <template #right><button class="finish-link" type="button" @click="finishCooking">结束制作</button></template>
+    </van-nav-bar>
+    <van-loading v-if="loading" class="page-loading" vertical>正在准备制作页</van-loading>
+    <template v-else-if="detail">
+      <section v-if="detail.ingredients.length" class="cooking-section ingredients-card">
+        <h2>备料核对</h2>
+        <button
+          v-for="ingredient in detail.ingredients"
+          :key="ingredient.id"
+          class="check-row"
+          :class="{ checked: includesId(checkedIngredientIds, ingredient.id) }"
+          type="button"
+          @click="toggleIngredient(ingredient.id)"
+        >
+          <span class="check-mark" :class="{ done: includesId(checkedIngredientIds, ingredient.id) }"><van-icon :name="includesId(checkedIngredientIds, ingredient.id) ? 'success' : ''" /></span>
+          <span>{{ ingredient.name }}</span><i></i><small>{{ ingredient.amount || '适量' }}</small>
+        </button>
+      </section>
+
+      <section class="cooking-section">
+        <h2>烹饪步骤</h2>
+        <article v-for="step in detail.steps" :key="step.id" class="cooking-step" :class="{ completed: includesId(completedStepIds, step.id) }">
+          <button class="step-state" :class="{ done: includesId(completedStepIds, step.id) }" type="button" @click="toggleStep(step.id)">
+            <van-icon v-if="includesId(completedStepIds, step.id)" name="success" />
+            <span v-else>{{ String(step.stepNumber).padStart(2, '0') }}</span>
+          </button>
+          <div class="step-body">
+            <p>{{ step.description }}</p>
+            <img v-if="step.stepImage" :src="imageUrl(step.stepImage)" :alt="`第${step.stepNumber}步图片`">
+            <button v-if="step.timerSeconds" class="start-timer" type="button" @click="startStepTimer(step)">
+              <van-icon name="clock-o" /> {{ formatPreset(step.timerSeconds) }}
+            </button>
+          </div>
+        </article>
+      </section>
+    </template>
+
+    <footer v-if="hasTimerNotice" class="timer-control safe-area-bottom" :class="{ completed: activeTimer.status === 'completed' }">
+      <template v-if="activeTimer.status === 'completed'">
+        <strong class="timer-complete">【{{ activeTimer.label || '倒计时' }}】已完成</strong>
+        <van-button block type="primary" @click="acknowledgeTimer">知道了</van-button>
+      </template>
+      <template v-else>
+        <span class="timer-label">{{ activeTimer.label || '倒计时' }}</span>
+        <strong>{{ formatClock(store.state.timerRemainingMillis) }}</strong>
+        <div>
+          <van-button type="primary" @click="toggleTimer">{{ activeTimer.status === 'running' ? '暂停' : '继续' }}</van-button>
+          <van-button plain type="primary" @click="cancelTimer">取消</van-button>
+        </div>
+      </template>
+    </footer>
+  </section>
+</template>
+
+<style scoped>
+.cooking-page { padding-bottom: 138px; }
+.finish-link { border: 0; background: transparent; color: #9a714c; font-size: 14px; }
+.cooking-section { margin: 16px 20px; }
+.cooking-section h2 { margin: 0 0 10px; color: var(--text-primary); font-size: 18px; }
+.ingredients-card { padding: 14px; border: 1px solid #ebe3d8; border-radius: 14px; background: #f5f2ec; }
+.check-row { display: flex; width: 100%; min-height: 44px; align-items: center; gap: 9px; border: 0; border-bottom: 1px dashed #d8cdbf; background: transparent; color: var(--text-primary); text-align: left; }
+.check-row:last-child { border-bottom: 0; }
+.check-row i { flex: 1; border-bottom: 1px dashed #cfc5b7; }
+.check-row small { color: var(--text-secondary); font-size: 13px; }
+.check-mark, .step-state { display: inline-flex; width: 24px; height: 24px; align-items: center; justify-content: center; border: 1px solid var(--brand-color); border-radius: 7px; color: var(--brand-color); }
+.check-row.checked { color: var(--text-secondary); }
+.check-row.checked > span:not(.check-mark) { text-decoration: line-through; }
+.check-row.checked .check-mark, .step-state.done { background: var(--brand-color); color: #fff; }
+.cooking-step { display: grid; grid-template-columns: 38px minmax(0, 1fr); gap: 12px; margin-bottom: 14px; padding: 14px; border: 1px solid var(--hairline-border); border-radius: 14px; background: var(--card-background); }
+.step-state { width: 38px; height: 32px; border: 0; background: var(--brand-color); color: #fff; font-weight: 700; }
+.cooking-step.completed .step-state { background: #94a7ad; }
+.cooking-step.completed .step-body > p { color: var(--text-secondary); text-decoration: line-through; }
+.step-body p { margin: 4px 0 11px; color: var(--text-primary); line-height: 1.65; white-space: pre-wrap; }
+.step-body img { display: block; width: 100%; max-height: 230px; margin: 0 0 10px; border-radius: 10px; object-fit: cover; }
+.start-timer { padding: 7px 10px; border: 0; border-radius: 15px; background: var(--wood-soft); color: #9a714c; font-size: 13px; }
+.timer-control { position: fixed; right: 0; bottom: 0; left: 0; z-index: 3; padding: 12px 20px 0; border-top: 1px solid var(--hairline-border); background: var(--card-background); text-align: center; }
+.timer-label { display: block; overflow: hidden; color: var(--text-secondary); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+.timer-control strong { display: block; margin: 4px 0 10px; color: var(--text-primary); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 34px; letter-spacing: 1px; }
+.timer-control.completed { padding-bottom: 0; }
+.timer-control .timer-complete { padding: 4px 0 12px; color: #9a714c; font-family: inherit; font-size: 17px; }
+.timer-control > div { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.timer-control :deep(.van-button) { height: 44px; border-radius: 22px; }
+.timer-control :deep(.van-button--primary) { border-color: var(--brand-color); background: var(--brand-color); }
+</style>
+
+
 ===== D:\work\codex_data\my\my-food\frontend\src\views\HomePage.vue =====
 <script setup>
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { showFailToast, showToast } from 'vant'
 import { useRouter } from 'vue-router'
 import { imageUrl } from '../utils/bridge'
@@ -2286,6 +3557,7 @@ let searchSequence = 0
 
 const difficultyLabels = ['简单', '较易', '普通', '较难', '困难']
 const currentPlan = computed(() => store.currentPlan.value)
+const activeCooking = computed(() => store.state.activeCooking)
 
 function categoryName(categoryIdValue) {
   return store.state.categories.find((category) => category.id === categoryIdValue)?.name || '未分类'
@@ -2322,6 +3594,24 @@ function openRecipeEditor() {
   router.push({ path: '/recipe/new', query })
 }
 
+function formatRemaining(milliseconds) {
+  const totalSeconds = Math.max(0, Math.ceil(Number(milliseconds || 0) / 1000))
+  const hours = Math.floor(totalSeconds / 3600)
+  const minutes = Math.floor((totalSeconds % 3600) / 60)
+  const seconds = totalSeconds % 60
+  return hours
+    ? `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
+    : `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
+}
+
+let cookingTimer = null
+
+onMounted(() => {
+  cookingTimer = window.setInterval(() => {
+    if (store.state.activeCooking) store.getCookingState().catch(() => {})
+  }, 1000)
+})
+
 watch(() => store.state.selectedPlanId, () => {
   categoryId.value = 0
 })
@@ -2330,6 +3620,7 @@ watch([() => store.state.selectedPlanId, categoryId, keyword], scheduleSearch, {
 
 onBeforeUnmount(() => {
   if (searchTimer) clearTimeout(searchTimer)
+  if (cookingTimer) window.clearInterval(cookingTimer)
 })
 </script>
 
@@ -2350,6 +3641,11 @@ onBeforeUnmount(() => {
 
     <div class="home-content">
       <van-search v-model="keyword" shape="round" placeholder="搜索菜名或食材" />
+      <button v-if="activeCooking" class="cooking-banner" type="button" @click="router.push('/cooking')">
+        <span>正在制作：《{{ activeCooking.recipeDetail?.recipe?.title || '菜谱' }}》</span>
+        <strong v-if="store.state.activeTimer && store.state.activeTimer.status !== 'completed'">{{ formatRemaining(store.state.timerRemainingMillis) }}</strong>
+        <van-icon name="arrow" />
+      </button>
       <div class="category-row" role="tablist" aria-label="分类筛选">
         <button class="category-chip" :class="{ active: categoryId === 0 }" type="button" @click="categoryId = 0">全部</button>
         <button
@@ -2469,6 +3765,36 @@ onBeforeUnmount(() => {
   overflow-x: auto;
   padding: 7px 20px 16px;
   scrollbar-width: none;
+}
+
+.cooking-banner {
+  display: flex;
+  width: calc(100% - 40px);
+  min-height: 42px;
+  margin: 2px 20px 10px;
+  padding: 0 12px;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid #d9e4e7;
+  border-radius: 12px;
+  background: var(--brand-soft);
+  color: var(--text-primary);
+  text-align: left;
+}
+
+.cooking-banner span {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cooking-banner strong {
+  color: var(--brand-color);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
 }
 
 .category-row::-webkit-scrollbar {
@@ -2661,8 +3987,8 @@ async function clearPlan(plan) {
 
 async function deletePlan(plan) {
   try {
-    const recipeCount = await store.getPlanRecipeCount(plan.id)
-    await showConfirmDialog({ title: '删除方案', message: `“${plan.name}”中共有 ${recipeCount} 道菜谱，将同时删除全部分类和关联图片。此操作无法恢复。`, confirmButtonText: '删除' })
+    const impact = await store.getPlanImpact(plan.id)
+    await showConfirmDialog({ title: '删除方案', message: `“${plan.name}”包含 ${impact.categoryCount} 个分类、${impact.recipeCount} 道菜谱和 ${impact.imageCount} 张图片，删除后无法恢复。`, confirmButtonText: '删除' })
     await store.deletePlan(plan.id)
     showSuccessToast('方案已删除')
   } catch (error) {
@@ -2766,7 +4092,7 @@ async function deletePlan(plan) {
 ===== D:\work\codex_data\my\my-food\frontend\src\views\RecipeDetailPage.vue =====
 <script setup>
 import { computed, onMounted, ref } from 'vue'
-import { showConfirmDialog, showFailToast, showSuccessToast, showToast } from 'vant'
+import { showConfirmDialog, showFailToast, showSuccessToast } from 'vant'
 import { useRoute, useRouter } from 'vue-router'
 import { imageUrl } from '../utils/bridge'
 import { useAppStore } from '../stores/app'
@@ -2785,6 +4111,7 @@ const categoryName = computed(() => {
   return store.state.categories.find((category) => category.id === recipe.value.categoryId)?.name || '未分类'
 })
 const difficultyLabel = computed(() => difficultyLabels[(recipe.value?.difficulty || 3) - 1] || '普通')
+const isCookingThisRecipe = computed(() => store.state.activeCooking?.session?.recipeId === recipe.value?.id)
 
 function formatTimer(seconds) {
   const totalSeconds = Number(seconds) || 0
@@ -2805,7 +4132,11 @@ async function load() {
   loading.value = true
   try {
     if (!store.state.initialized) await store.refresh()
-    detail.value = await store.getRecipeDetail(Number(route.params.id))
+    const [recipeDetail] = await Promise.all([
+      store.getRecipeDetail(Number(route.params.id)),
+      store.getCookingState()
+    ])
+    detail.value = recipeDetail
   } catch (error) {
     showFailToast(error.message || '加载菜谱失败')
     router.replace('/')
@@ -2815,7 +4146,7 @@ async function load() {
 }
 
 async function deleteRecipe() {
-  if (!recipe.value || deleting.value || detail.value.cooking) return
+  if (!recipe.value || deleting.value || isCookingThisRecipe.value) return
   try {
     await showConfirmDialog({ title: '删除菜谱', message: `将删除“${recipe.value.title}”及其食材、步骤和图片，此操作无法恢复。`, confirmButtonText: '删除' })
     deleting.value = true
@@ -2829,8 +4160,29 @@ async function deleteRecipe() {
   }
 }
 
-function startCooking() {
-  showToast('制作会话与倒计时将在下一阶段接入')
+async function startCooking() {
+  if (!recipe.value) return
+  if (isCookingThisRecipe.value) {
+    router.push('/cooking')
+    return
+  }
+  try {
+    const activeSession = store.state.activeCooking?.session
+    if (activeSession && activeSession.recipeId !== recipe.value.id) {
+      const activeTitle = store.state.activeCooking?.recipeDetail?.recipe?.title || '当前菜谱'
+      await showConfirmDialog({
+        title: '切换制作',
+        message: `当前正在制作《${activeTitle}》，切换将结束当前制作并清空进度与倒计时。`,
+        confirmButtonText: '切换'
+      })
+      await store.startCooking(recipe.value.id, true)
+    } else {
+      await store.startCooking(recipe.value.id)
+    }
+    router.push('/cooking')
+  } catch (error) {
+    if (error?.message) showFailToast(error.message)
+  }
 }
 
 onMounted(load)
@@ -2882,14 +4234,14 @@ onMounted(load)
         </article>
       </section>
 
-      <section v-if="detail.cooking" class="cooking-lock">正在制作中，暂不可编辑或删除。</section>
+      <section v-if="isCookingThisRecipe" class="cooking-lock">正在制作中，暂不可编辑或删除。</section>
     </template>
 
     <footer v-if="recipe" class="recipe-actions safe-area-bottom">
-      <van-button block type="primary" @click="startCooking">开始制作</van-button>
+      <van-button block type="primary" @click="startCooking">{{ isCookingThisRecipe ? '继续制作' : '开始制作' }}</van-button>
       <div class="secondary-actions">
-        <van-button plain type="primary" :disabled="detail.cooking" @click="router.push(`/recipe/${recipe.id}/edit`)">编辑</van-button>
-        <van-button plain type="danger" :loading="deleting" :disabled="detail.cooking" @click="deleteRecipe">删除</van-button>
+        <van-button plain type="primary" :disabled="isCookingThisRecipe" @click="router.push(`/recipe/${recipe.id}/edit`)">编辑</van-button>
+        <van-button plain type="danger" :loading="deleting" :disabled="isCookingThisRecipe" @click="deleteRecipe">删除</van-button>
       </div>
     </footer>
   </section>
@@ -3082,7 +4434,7 @@ onMounted(load)
 ===== D:\work\codex_data\my\my-food\frontend\src\views\RecipeEditPage.vue =====
 <script setup>
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
-import { showConfirmDialog, showFailToast, showSuccessToast } from 'vant'
+import { showConfirmDialog, showDialog, showFailToast, showSuccessToast } from 'vant'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { imageUrl } from '../utils/bridge'
 import { useAppStore } from '../stores/app'
@@ -3290,7 +4642,7 @@ function buildRequest() {
   })
   return {
     id: form.id,
-    planId: form.planId,
+    planId: form.planId || store.state.selectedPlanId,
     categoryId: form.categoryId,
     title,
     coverImage: form.coverImage,
@@ -3313,7 +4665,7 @@ async function save() {
     showSuccessToast('菜谱已保存')
     router.replace(`/recipe/${detail.recipe.id}`)
   } catch (error) {
-    showFailToast(error.message || '保存失败')
+    await showDialog({ title: '保存失败', message: error.message || '保存菜谱时发生错误，请检查内容后重试。' })
   } finally {
     saving.value = false
   }
@@ -3435,6 +4787,10 @@ onMounted(load)
       </section>
     </template>
 
+    <footer v-if="!loading" class="save-bar safe-area-bottom">
+      <van-button block type="primary" :loading="saving" @click="save">保存菜谱</van-button>
+    </footer>
+
     <van-popup v-model:show="categoryPickerVisible" position="bottom" round>
       <section class="category-picker safe-area-bottom">
         <h2>选择分类</h2>
@@ -3453,7 +4809,7 @@ onMounted(load)
 
 <style scoped>
 .recipe-edit-page {
-  padding-bottom: 34px;
+  padding-bottom: 96px;
 }
 
 .save-button {
@@ -3610,6 +4966,22 @@ onMounted(load)
 .category-picker h2 {
   margin: 0 20px 12px;
   font-size: 18px;
+}
+
+.save-bar {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 3;
+  padding: 12px 20px 0;
+  border-top: 1px solid var(--hairline-border);
+  background: var(--card-background);
+}
+
+.save-bar :deep(.van-button) {
+  height: 44px;
+  border-radius: 22px;
 }
 </style>
 

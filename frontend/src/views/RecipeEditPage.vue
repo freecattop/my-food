@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
-import { showConfirmDialog, showFailToast, showSuccessToast } from 'vant'
+import { showConfirmDialog, showDialog, showFailToast, showSuccessToast } from 'vant'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { imageUrl } from '../utils/bridge'
 import { useAppStore } from '../stores/app'
@@ -208,7 +208,7 @@ function buildRequest() {
   })
   return {
     id: form.id,
-    planId: form.planId,
+    planId: form.planId || store.state.selectedPlanId,
     categoryId: form.categoryId,
     title,
     coverImage: form.coverImage,
@@ -231,7 +231,7 @@ async function save() {
     showSuccessToast('菜谱已保存')
     router.replace(`/recipe/${detail.recipe.id}`)
   } catch (error) {
-    showFailToast(error.message || '保存失败')
+    await showDialog({ title: '保存失败', message: error.message || '保存菜谱时发生错误，请检查内容后重试。' })
   } finally {
     saving.value = false
   }
@@ -353,6 +353,10 @@ onMounted(load)
       </section>
     </template>
 
+    <footer v-if="!loading" class="save-bar safe-area-bottom">
+      <van-button block type="primary" :loading="saving" @click="save">保存菜谱</van-button>
+    </footer>
+
     <van-popup v-model:show="categoryPickerVisible" position="bottom" round>
       <section class="category-picker safe-area-bottom">
         <h2>选择分类</h2>
@@ -371,7 +375,7 @@ onMounted(load)
 
 <style scoped>
 .recipe-edit-page {
-  padding-bottom: 34px;
+  padding-bottom: 96px;
 }
 
 .save-button {
@@ -528,5 +532,21 @@ onMounted(load)
 .category-picker h2 {
   margin: 0 20px 12px;
   font-size: 18px;
+}
+
+.save-bar {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 3;
+  padding: 12px 20px 0;
+  border-top: 1px solid var(--hairline-border);
+  background: var(--card-background);
+}
+
+.save-bar :deep(.van-button) {
+  height: 44px;
+  border-radius: 22px;
 }
 </style>

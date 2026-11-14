@@ -57,8 +57,8 @@ async function clearPlan(plan) {
 
 async function deletePlan(plan) {
   try {
-    const recipeCount = await store.getPlanRecipeCount(plan.id)
-    await showConfirmDialog({ title: '删除方案', message: `“${plan.name}”中共有 ${recipeCount} 道菜谱，将同时删除全部分类和关联图片。此操作无法恢复。`, confirmButtonText: '删除' })
+    const impact = await store.getPlanImpact(plan.id)
+    await showConfirmDialog({ title: '删除方案', message: `“${plan.name}”包含 ${impact.categoryCount} 个分类、${impact.recipeCount} 道菜谱和 ${impact.imageCount} 张图片，删除后无法恢复。`, confirmButtonText: '删除' })
     await store.deletePlan(plan.id)
     showSuccessToast('方案已删除')
   } catch (error) {

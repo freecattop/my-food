@@ -6,6 +6,10 @@ const state = reactive({
   categories: [],
   recipes: [],
   selectedPlanId: 0,
+  activeCooking: null,
+  activeTimer: null,
+  timerRemainingMillis: 0,
+  timerPermissions: null,
   loading: false,
   initialized: false
 })
@@ -18,10 +22,18 @@ function applyBootstrap(payload) {
   state.initialized = true
 }
 
+function applyCookingState(payload) {
+  state.activeCooking = payload?.session ? payload : null
+  state.activeTimer = payload?.activeTimer || null
+  state.timerRemainingMillis = Number(payload?.remainingMillis || 0)
+  state.timerPermissions = payload?.permissions || null
+}
+
 async function refresh() {
   state.loading = true
   try {
     applyBootstrap(await callNative('getBootstrapState'))
+    applyCookingState(await callNative('getCookingState'))
   } finally {
     state.loading = false
   }
@@ -30,6 +42,12 @@ async function refresh() {
 async function mutate(method, payload) {
   await callNative(method, payload)
   await refresh()
+}
+
+async function mutateCooking(method, payload = {}) {
+  const result = await callNative(method, payload)
+  applyCookingState(result)
+  return result
 }
 
 export function useAppStore() {
@@ -46,6 +64,7 @@ export function useAppStore() {
     renameCategory: (categoryId, name) => mutate('renameCategory', { categoryId, name }),
     deleteCategory: (categoryId) => mutate('deleteCategory', { categoryId }),
     getPlanRecipeCount: (planId) => callNative('getPlanRecipeCount', { planId }),
+    getPlanImpact: (planId) => callNative('getPlanImpact', { planId }),
     getCategoryRecipeCount: (categoryId) => callNative('getCategoryRecipeCount', { categoryId }),
     getRecipeDetail: (recipeId) => callNative('getRecipeDetail', { recipeId }),
     async saveRecipe(recipe) {
@@ -61,6 +80,20 @@ export function useAppStore() {
         keyword
       })
     },
-    pickAndCompressImage: () => callNative('pickAndCompressImage')
+    pickAndCompressImage: () => callNative('pickAndCompressImage'),
+    getCookingState: async () => {
+      const result = await callNative('getCookingState')
+      applyCookingState(result)
+      return result
+    },
+    startCooking: (recipeId, replaceExisting = false) => mutateCooking('startCooking', { recipeId, replaceExisting }),
+    updateCookingProgress: (checkedIngredientIds, completedStepIds) => mutateCooking('updateCookingProgress', { checkedIngredientIds, completedStepIds }),
+    finishCooking: () => mutateCooking('finishCooking'),
+    startTimer: (payload) => mutateCooking('startTimer', payload),
+    pauseTimer: () => mutateCooking('pauseTimer'),
+    resumeTimer: () => mutateCooking('resumeTimer'),
+    cancelTimer: () => mutateCooking('cancelTimer'),
+    setKeepScreenOn: (enabled) => callNative('setKeepScreenOn', { enabled }),
+    requestTimerPermissions: () => callNative('requestTimerPermissions')
   }
 }

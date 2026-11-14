@@ -7,7 +7,9 @@ const mockState = {
   recipes: [],
   ingredients: [],
   steps: [],
-  selectedPlanId: 0
+  selectedPlanId: 0,
+  cookingSession: null,
+  activeTimer: null
 }
 
 function nextId() {
@@ -89,8 +91,37 @@ function recipeDetail(recipeId) {
     recipe,
     ingredients: mockState.ingredients.filter((item) => item.recipeId === recipe.id).sort((left, right) => left.sortOrder - right.sortOrder),
     steps: mockState.steps.filter((item) => item.recipeId === recipe.id).sort((left, right) => left.stepNumber - right.stepNumber),
-    cooking: false
+    cooking: mockState.cookingSession?.recipeId === recipe.id
   })
+}
+
+function mockCookingState() {
+  const timer = mockState.activeTimer
+  let remainingMillis = 0
+  if (timer?.status === 'running') {
+    remainingMillis = Math.max(0, timer.endsAt - Date.now())
+    if (remainingMillis === 0) {
+      timer.status = 'completed'
+      timer.endsAt = 0
+      timer.remainingWhenPaused = 0
+    }
+  } else if (timer?.status === 'paused') {
+    remainingMillis = timer.remainingWhenPaused
+  }
+  return clone({
+    session: mockState.cookingSession,
+    recipeDetail: mockState.cookingSession ? recipeDetail(mockState.cookingSession.recipeId) : null,
+    checkedIngredientIds: mockState.cookingSession?.checkedIngredientIdsJson || [],
+    completedStepIds: mockState.cookingSession?.completedStepIdsJson || [],
+    activeTimer: timer,
+    remainingMillis,
+    permissions: { notificationGranted: true, exactAlarmGranted: true }
+  })
+}
+
+function requireMockCookingSession() {
+  if (!mockState.cookingSession) throw new Error('当前没有进行中的制作')
+  return mockState.cookingSession
 }
 
 function normalizeCookTime(value) {
@@ -138,6 +169,7 @@ function saveMockRecipe(payload) {
   const now = Date.now()
   const recipeId = Number(payload.id || 0)
   const recipe = recipeId ? getMockRecipe(recipeId) : { id: nextId(), planId: plan.id }
+  if (recipeId && mockState.cookingSession?.recipeId === recipeId) throw new Error('正在制作的菜谱不可编辑或删除')
   if (recipe.planId !== plan.id) throw new Error('不能将菜谱移动到其他方案')
   recipe.categoryId = category.id
   recipe.title = title
@@ -210,6 +242,10 @@ function callMock(method, payload) {
   if (method === 'deletePlan') {
     if (mockState.plans.length <= 1) throw new Error('至少保留一个方案')
     const plan = getMockPlan(payload.planId)
+    if (mockState.cookingSession && mockState.cookingSession.recipeId
+      && getMockRecipe(mockState.cookingSession.recipeId).planId === plan.id) {
+      throw new Error('当前方案有菜谱正在制作中，请先结束制作')
+    }
     const recipeIds = mockState.recipes.filter((item) => item.planId === plan.id).map((item) => item.id)
     mockState.plans = mockState.plans.filter((item) => item.id !== plan.id)
     mockState.categories = mockState.categories.filter((item) => item.planId !== plan.id)
@@ -221,6 +257,10 @@ function callMock(method, payload) {
   }
   if (method === 'clearPlan') {
     const plan = getMockPlan(payload.planId)
+    if (mockState.cookingSession && mockState.cookingSession.recipeId
+      && getMockRecipe(mockState.cookingSession.recipeId).planId === plan.id) {
+      throw new Error('当前方案有菜谱正在制作中，请先结束制作')
+    }
     const recipeIds = mockState.recipes.filter((item) => item.planId === plan.id).map((item) => item.id)
     mockState.recipes = mockState.recipes.filter((item) => item.planId !== plan.id)
     mockState.ingredients = mockState.ingredients.filter((item) => !recipeIds.includes(item.recipeId))
@@ -257,6 +297,18 @@ function callMock(method, payload) {
     getMockPlan(payload.planId)
     return mockState.recipes.filter((recipe) => recipe.planId === Number(payload.planId)).length
   }
+  if (method === 'getPlanImpact') {
+    const plan = getMockPlan(payload.planId)
+    const recipeIds = mockState.recipes.filter((recipe) => recipe.planId === plan.id).map((recipe) => recipe.id)
+    const imageNames = new Set()
+    mockState.recipes.filter((recipe) => recipe.planId === plan.id && recipe.coverImage).forEach((recipe) => imageNames.add(recipe.coverImage))
+    mockState.steps.filter((step) => recipeIds.includes(step.recipeId) && step.stepImage).forEach((step) => imageNames.add(step.stepImage))
+    return {
+      categoryCount: mockState.categories.filter((category) => category.planId === plan.id).length,
+      recipeCount: recipeIds.length,
+      imageCount: imageNames.size
+    }
+  }
   if (method === 'getCategoryRecipeCount') {
     getMockCategory(payload.categoryId)
     return mockState.recipes.filter((recipe) => recipe.categoryId === Number(payload.categoryId)).length
@@ -265,6 +317,7 @@ function callMock(method, payload) {
   if (method === 'saveRecipe') return saveMockRecipe(payload)
   if (method === 'deleteRecipe') {
     const recipe = getMockRecipe(payload.recipeId)
+    if (mockState.cookingSession?.recipeId === recipe.id) throw new Error('正在制作的菜谱不可编辑或删除')
     mockState.recipes = mockState.recipes.filter((item) => item.id !== recipe.id)
     mockState.ingredients = mockState.ingredients.filter((item) => item.recipeId !== recipe.id)
     mockState.steps = mockState.steps.filter((item) => item.recipeId !== recipe.id)
@@ -283,6 +336,79 @@ function callMock(method, payload) {
     }).sort((left, right) => right.updatedAt - left.updatedAt))
   }
   if (method === 'pickAndCompressImage') return pickMockImage()
+  if (method === 'getCookingState') return mockCookingState()
+  if (method === 'startCooking') {
+    const recipe = getMockRecipe(payload.recipeId)
+    if (mockState.cookingSession && mockState.cookingSession.recipeId !== recipe.id) {
+      if (!payload.replaceExisting) throw new Error(`当前正在制作《${getMockRecipe(mockState.cookingSession.recipeId).title}》，请确认切换`)
+      mockState.activeTimer = null
+    }
+    if (!mockState.cookingSession || mockState.cookingSession.recipeId !== recipe.id) {
+      mockState.cookingSession = {
+        id: 1,
+        recipeId: recipe.id,
+        checkedIngredientIdsJson: [],
+        completedStepIdsJson: [],
+        startedAt: now,
+        status: 'active'
+      }
+    }
+    return mockCookingState()
+  }
+  if (method === 'updateCookingProgress') {
+    const session = requireMockCookingSession()
+    session.checkedIngredientIdsJson = Array.isArray(payload.checkedIngredientIds) ? payload.checkedIngredientIds.map(Number) : []
+    session.completedStepIdsJson = Array.isArray(payload.completedStepIds) ? payload.completedStepIds.map(Number) : []
+    return mockCookingState()
+  }
+  if (method === 'finishCooking') {
+    mockState.cookingSession = null
+    mockState.activeTimer = null
+    return mockCookingState()
+  }
+  if (method === 'startTimer') {
+    const session = requireMockCookingSession()
+    const durationSeconds = Number(payload.durationSeconds)
+    if (session.recipeId !== Number(payload.recipeId)) throw new Error('计时菜谱无效')
+    if (!Number.isInteger(durationSeconds) || durationSeconds < 1 || durationSeconds > 86400) throw new Error('计时需在1秒至24小时之间')
+    mockState.activeTimer = {
+      id: 1,
+      recipeId: session.recipeId,
+      stepId: payload.stepId || null,
+      label: String(payload.label || '倒计时'),
+      endsAt: now + durationSeconds * 1000,
+      remainingWhenPaused: 0,
+      status: 'running'
+    }
+    return mockCookingState()
+  }
+  if (method === 'pauseTimer') {
+    const timer = mockState.activeTimer
+    if (!timer || timer.status === 'completed') throw new Error('当前没有可操作的倒计时')
+    if (timer.status === 'running') {
+      timer.remainingWhenPaused = Math.max(0, timer.endsAt - now)
+      timer.endsAt = 0
+      timer.status = 'paused'
+    }
+    return mockCookingState()
+  }
+  if (method === 'resumeTimer') {
+    const timer = mockState.activeTimer
+    if (!timer || timer.status === 'completed') throw new Error('当前没有可操作的倒计时')
+    if (timer.status === 'paused') {
+      if (timer.remainingWhenPaused < 1) throw new Error('倒计时已结束')
+      timer.endsAt = now + timer.remainingWhenPaused
+      timer.remainingWhenPaused = 0
+      timer.status = 'running'
+    }
+    return mockCookingState()
+  }
+  if (method === 'cancelTimer') {
+    mockState.activeTimer = null
+    return mockCookingState()
+  }
+  if (method === 'setKeepScreenOn') return true
+  if (method === 'requestTimerPermissions') return { notificationGranted: true, exactAlarmGranted: true }
   throw new Error(`暂不支持 ${method}`)
 }
 

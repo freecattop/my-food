@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { showFailToast, showToast } from 'vant'
 import { useRouter } from 'vue-router'
 import { imageUrl } from '../utils/bridge'
@@ -16,6 +16,7 @@ let searchSequence = 0
 
 const difficultyLabels = ['简单', '较易', '普通', '较难', '困难']
 const currentPlan = computed(() => store.currentPlan.value)
+const activeCooking = computed(() => store.state.activeCooking)
 
 function categoryName(categoryIdValue) {
   return store.state.categories.find((category) => category.id === categoryIdValue)?.name || '未分类'
@@ -52,6 +53,24 @@ function openRecipeEditor() {
   router.push({ path: '/recipe/new', query })
 }
 
+function formatRemaining(milliseconds) {
+  const totalSeconds = Math.max(0, Math.ceil(Number(milliseconds || 0) / 1000))
+  const hours = Math.floor(totalSeconds / 3600)
+  const minutes = Math.floor((totalSeconds % 3600) / 60)
+  const seconds = totalSeconds % 60
+  return hours
+    ? `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
+    : `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
+}
+
+let cookingTimer = null
+
+onMounted(() => {
+  cookingTimer = window.setInterval(() => {
+    if (store.state.activeCooking) store.getCookingState().catch(() => {})
+  }, 1000)
+})
+
 watch(() => store.state.selectedPlanId, () => {
   categoryId.value = 0
 })
@@ -60,6 +79,7 @@ watch([() => store.state.selectedPlanId, categoryId, keyword], scheduleSearch, {
 
 onBeforeUnmount(() => {
   if (searchTimer) clearTimeout(searchTimer)
+  if (cookingTimer) window.clearInterval(cookingTimer)
 })
 </script>
 
@@ -80,6 +100,11 @@ onBeforeUnmount(() => {
 
     <div class="home-content">
       <van-search v-model="keyword" shape="round" placeholder="搜索菜名或食材" />
+      <button v-if="activeCooking" class="cooking-banner" type="button" @click="router.push('/cooking')">
+        <span>正在制作：《{{ activeCooking.recipeDetail?.recipe?.title || '菜谱' }}》</span>
+        <strong v-if="store.state.activeTimer && store.state.activeTimer.status !== 'completed'">{{ formatRemaining(store.state.timerRemainingMillis) }}</strong>
+        <van-icon name="arrow" />
+      </button>
       <div class="category-row" role="tablist" aria-label="分类筛选">
         <button class="category-chip" :class="{ active: categoryId === 0 }" type="button" @click="categoryId = 0">全部</button>
         <button
@@ -199,6 +224,36 @@ onBeforeUnmount(() => {
   overflow-x: auto;
   padding: 7px 20px 16px;
   scrollbar-width: none;
+}
+
+.cooking-banner {
+  display: flex;
+  width: calc(100% - 40px);
+  min-height: 42px;
+  margin: 2px 20px 10px;
+  padding: 0 12px;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid #d9e4e7;
+  border-radius: 12px;
+  background: var(--brand-soft);
+  color: var(--text-primary);
+  text-align: left;
+}
+
+.cooking-banner span {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cooking-banner strong {
+  color: var(--brand-color);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
 }
 
 .category-row::-webkit-scrollbar {

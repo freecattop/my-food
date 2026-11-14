@@ -100,6 +100,7 @@ public class PlanRepository {
                 throw new IllegalArgumentException("至少保留一个方案");
             }
             Plan plan = requiredPlan(planId);
+            ensureNoCookingSession(plan.id);
             database.planDao().delete(plan);
             if (getSelectedPlanId() == planId) {
                 List<Plan> remainingPlans = database.planDao().list();
@@ -114,7 +115,8 @@ public class PlanRepository {
     public void clearPlan(long planId) {
         Set<String> imageFileNames = collectPlanImageFileNames(planId);
         database.runInTransaction(() -> {
-            requiredPlan(planId);
+            Plan plan = requiredPlan(planId);
+            ensureNoCookingSession(plan.id);
             database.recipeDao().deleteByPlan(planId);
         });
         deleteImageFiles(imageFileNames);
@@ -173,6 +175,15 @@ public class PlanRepository {
         return database.recipeDao().countByPlan(planId);
     }
 
+    public PlanImpact getPlanImpact(long planId) {
+        requiredPlan(planId);
+        PlanImpact impact = new PlanImpact();
+        impact.categoryCount = database.categoryDao().countByPlan(planId);
+        impact.recipeCount = database.recipeDao().countByPlan(planId);
+        impact.imageCount = collectPlanImageFileNames(planId).size();
+        return impact;
+    }
+
     public int getCategoryRecipeCount(long categoryId) {
         requiredCategory(categoryId);
         return database.recipeDao().countByCategory(categoryId);
@@ -214,6 +225,12 @@ public class PlanRepository {
             throw new IllegalArgumentException("分类不存在");
         }
         return category;
+    }
+
+    private void ensureNoCookingSession(long planId) {
+        if (database.cookingSessionDao().hasActiveSessionInPlan(planId)) {
+            throw new IllegalStateException("当前方案有菜谱正在制作中，请先结束制作");
+        }
     }
 
     private Set<String> collectPlanImageFileNames(long planId) {
@@ -294,5 +311,11 @@ public class PlanRepository {
         public long selectedPlanId;
         public List<Category> categories;
         public List<Recipe> recipes;
+    }
+
+    public static class PlanImpact {
+        public int categoryCount;
+        public int recipeCount;
+        public int imageCount;
     }
 }

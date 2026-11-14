@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
-import { showConfirmDialog, showFailToast, showSuccessToast, showToast } from 'vant'
+import { showConfirmDialog, showFailToast, showSuccessToast } from 'vant'
 import { useRoute, useRouter } from 'vue-router'
 import { imageUrl } from '../utils/bridge'
 import { useAppStore } from '../stores/app'
@@ -19,6 +19,7 @@ const categoryName = computed(() => {
   return store.state.categories.find((category) => category.id === recipe.value.categoryId)?.name || '未分类'
 })
 const difficultyLabel = computed(() => difficultyLabels[(recipe.value?.difficulty || 3) - 1] || '普通')
+const isCookingThisRecipe = computed(() => store.state.activeCooking?.session?.recipeId === recipe.value?.id)
 
 function formatTimer(seconds) {
   const totalSeconds = Number(seconds) || 0
@@ -39,7 +40,11 @@ async function load() {
   loading.value = true
   try {
     if (!store.state.initialized) await store.refresh()
-    detail.value = await store.getRecipeDetail(Number(route.params.id))
+    const [recipeDetail] = await Promise.all([
+      store.getRecipeDetail(Number(route.params.id)),
+      store.getCookingState()
+    ])
+    detail.value = recipeDetail
   } catch (error) {
     showFailToast(error.message || '加载菜谱失败')
     router.replace('/')
@@ -49,7 +54,7 @@ async function load() {
 }
 
 async function deleteRecipe() {
-  if (!recipe.value || deleting.value || detail.value.cooking) return
+  if (!recipe.value || deleting.value || isCookingThisRecipe.value) return
   try {
     await showConfirmDialog({ title: '删除菜谱', message: `将删除“${recipe.value.title}”及其食材、步骤和图片，此操作无法恢复。`, confirmButtonText: '删除' })
     deleting.value = true
@@ -63,8 +68,29 @@ async function deleteRecipe() {
   }
 }
 
-function startCooking() {
-  showToast('制作会话与倒计时将在下一阶段接入')
+async function startCooking() {
+  if (!recipe.value) return
+  if (isCookingThisRecipe.value) {
+    router.push('/cooking')
+    return
+  }
+  try {
+    const activeSession = store.state.activeCooking?.session
+    if (activeSession && activeSession.recipeId !== recipe.value.id) {
+      const activeTitle = store.state.activeCooking?.recipeDetail?.recipe?.title || '当前菜谱'
+      await showConfirmDialog({
+        title: '切换制作',
+        message: `当前正在制作《${activeTitle}》，切换将结束当前制作并清空进度与倒计时。`,
+        confirmButtonText: '切换'
+      })
+      await store.startCooking(recipe.value.id, true)
+    } else {
+      await store.startCooking(recipe.value.id)
+    }
+    router.push('/cooking')
+  } catch (error) {
+    if (error?.message) showFailToast(error.message)
+  }
 }
 
 onMounted(load)
@@ -116,14 +142,14 @@ onMounted(load)
         </article>
       </section>
 
-      <section v-if="detail.cooking" class="cooking-lock">正在制作中，暂不可编辑或删除。</section>
+      <section v-if="isCookingThisRecipe" class="cooking-lock">正在制作中，暂不可编辑或删除。</section>
     </template>
 
     <footer v-if="recipe" class="recipe-actions safe-area-bottom">
-      <van-button block type="primary" @click="startCooking">开始制作</van-button>
+      <van-button block type="primary" @click="startCooking">{{ isCookingThisRecipe ? '继续制作' : '开始制作' }}</van-button>
       <div class="secondary-actions">
-        <van-button plain type="primary" :disabled="detail.cooking" @click="router.push(`/recipe/${recipe.id}/edit`)">编辑</van-button>
-        <van-button plain type="danger" :loading="deleting" :disabled="detail.cooking" @click="deleteRecipe">删除</van-button>
+        <van-button plain type="primary" :disabled="isCookingThisRecipe" @click="router.push(`/recipe/${recipe.id}/edit`)">编辑</van-button>
+        <van-button plain type="danger" :loading="deleting" :disabled="isCookingThisRecipe" @click="deleteRecipe">删除</van-button>
       </div>
     </footer>
   </section>
