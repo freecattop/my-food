@@ -26,10 +26,10 @@ stages:
           - mkdir -p $ANDROID_HOME/cmdline-tools
           - wget -q https://dl.google.com/android/repository/commandlinetools-linux-9477386_latest.zip -O /tmp/tools.zip
           - unzip -q /tmp/tools.zip -d $ANDROID_HOME/cmdline-tools && mv $ANDROID_HOME/cmdline-tools/cmdline-tools $ANDROID_HOME/cmdline-tools/latest
-          - yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platform-tools" "platforms;android-33" "build-tools;33.0.2"
-          - wget -q https://mirrors.cloud.tencent.com/gradle/gradle-7.5.1-bin.zip -O /tmp/gradle.zip
+          - yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platform-tools" "platforms;android-34" "platforms;android-35" "build-tools;34.0.0" "build-tools;35.0.0"
+          - wget -q https://mirrors.cloud.tencent.com/gradle/gradle-8.7-bin.zip -O /tmp/gradle.zip
           - unzip -q /tmp/gradle.zip -d /opt/
-          - export PATH=$PATH:/opt/gradle-7.5.1/bin
+          - export PATH=$PATH:/opt/gradle-8.7/bin
           - cd android && gradle --no-daemon assembleDebug
         artifacts:
           - name: DEBUG_APK
