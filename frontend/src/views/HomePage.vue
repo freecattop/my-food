@@ -159,6 +159,19 @@ async function cancelStandaloneTimer() {
   }
 }
 
+async function acknowledgeStandaloneTimer() {
+  await cancelStandaloneTimer()
+  timerPopupVisible.value = false
+}
+
+async function closeTimerPopup() {
+  if (activeTimer.value?.status === 'completed') {
+    await acknowledgeStandaloneTimer()
+    return
+  }
+  timerPopupVisible.value = false
+}
+
 let cookingTimer = null
 
 onMounted(() => {
@@ -272,11 +285,11 @@ onBeforeUnmount(() => {
     </div>
 
     <van-button class="create-recipe" round type="primary" icon="plus" @click="openRecipeEditor">新建菜谱</van-button>
-    <van-popup v-model:show="timerPopupVisible" position="right" class="timer-popup" :style="{ width: '100%', height: '100%' }">
+    <van-popup v-model:show="timerPopupVisible" position="right" class="timer-popup" :close-on-click-overlay="false" :style="{ width: '100%', height: '100%' }">
       <section class="timer-sheet safe-area-bottom">
         <header class="timer-sheet-header">
           <div><van-icon name="clock-o" size="21" /><h2>做菜倒计时</h2></div>
-          <button type="button" aria-label="关闭倒计时" @click="timerPopupVisible = false"><van-icon name="cross" size="20" /></button>
+          <button type="button" aria-label="关闭倒计时" @click="closeTimerPopup"><van-icon name="cross" size="20" /></button>
         </header>
         <template v-if="activeTimer && activeTimer.status !== 'completed'">
           <p class="timer-label">{{ activeTimer.label || '做菜倒计时' }}</p>
@@ -288,7 +301,7 @@ onBeforeUnmount(() => {
         </template>
         <template v-else-if="activeTimer?.status === 'completed'">
           <p class="timer-complete">【{{ activeTimer.label || '做菜倒计时' }}】已完成</p>
-          <van-button block type="primary" :loading="timerBusy" @click="cancelStandaloneTimer">知道了</van-button>
+          <van-button block type="primary" :loading="timerBusy" @click="acknowledgeStandaloneTimer">知道了</van-button>
         </template>
         <template v-else>
           <p class="timer-intro">选择预设时长，或输入自定义分钟数后开始计时。</p>

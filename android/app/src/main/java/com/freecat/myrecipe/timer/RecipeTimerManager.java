@@ -35,6 +35,7 @@ public class RecipeTimerManager {
         }
         ensureTimerPermissions();
         cancelAlarm();
+        notificationHelper.stopAlert();
         ActiveTimer timer = new ActiveTimer();
         timer.id = 1;
         timer.recipeId = recipeId;
@@ -80,6 +81,7 @@ public class RecipeTimerManager {
 
     public void cancelTimer() {
         cancelAlarm();
+        notificationHelper.stopAlert();
         database.activeTimerDao().clearTimer();
     }
 

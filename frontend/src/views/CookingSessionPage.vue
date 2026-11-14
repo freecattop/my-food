@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { showConfirmDialog, showFailToast, showToast } from 'vant'
-import { useRouter } from 'vue-router'
+import { onBeforeRouteLeave, useRouter } from 'vue-router'
 import { imageUrl } from '../utils/bridge'
 import { useAppStore } from '../stores/app'
 
@@ -153,6 +153,16 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   if (stateTimer) window.clearInterval(stateTimer)
   store.setKeepScreenOn(false).catch(() => {})
+})
+
+onBeforeRouteLeave(async () => {
+  if (activeTimer.value?.status === 'completed') {
+    try {
+      await store.cancelTimer()
+    } catch (error) {
+      // 离开制作页不应因停止提醒失败而阻断导航。
+    }
+  }
 })
 </script>
 

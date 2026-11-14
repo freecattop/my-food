@@ -2092,6 +2092,7 @@ public class RecipeTimerManager {
         }
         ensureTimerPermissions();
         cancelAlarm();
+        notificationHelper.stopAlert();
         ActiveTimer timer = new ActiveTimer();
         timer.id = 1;
         timer.recipeId = recipeId;
@@ -2137,6 +2138,7 @@ public class RecipeTimerManager {
 
     public void cancelTimer() {
         cancelAlarm();
+        notificationHelper.stopAlert();
         database.activeTimerDao().clearTimer();
     }
 
@@ -2320,6 +2322,8 @@ import android.media.Ringtone;
 import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
@@ -2331,6 +2335,11 @@ import com.freecat.myrecipe.MainActivity;
 public class TimerNotificationHelper {
     public static final String CHANNEL_ID = "cooking_timer_alarm_v2";
     private static final int NOTIFICATION_ID = 1001;
+    private static final long ALERT_DURATION_MILLIS = 60_000L;
+    private static final Object ALERT_LOCK = new Object();
+    private static final Handler ALERT_HANDLER = new Handler(Looper.getMainLooper());
+    private static Ringtone activeRingtone;
+    private static Runnable autoStopRunnable;
     private final Context context;
 
     public TimerNotificationHelper(Context context) {
@@ -2370,6 +2379,42 @@ public class TimerNotificationHelper {
             manager.notify(NOTIFICATION_ID, notification);
         }
         playAlert();
+        scheduleAutoStop();
+    }
+
+    public void stopAlert() {
+        synchronized (ALERT_LOCK) {
+            if (autoStopRunnable != null) {
+                ALERT_HANDLER.removeCallbacks(autoStopRunnable);
+                autoStopRunnable = null;
+            }
+            if (activeRingtone != null) {
+                if (activeRingtone.isPlaying()) {
+                    activeRingtone.stop();
+                }
+                activeRingtone = null;
+            }
+        }
+        NotificationManager notificationManager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (notificationManager != null) {
+            notificationManager.cancel(NOTIFICATION_ID);
+        }
+        cancelVibration();
+    }
+
+    private void scheduleAutoStop() {
+        synchronized (ALERT_LOCK) {
+            if (autoStopRunnable != null) {
+                ALERT_HANDLER.removeCallbacks(autoStopRunnable);
+            }
+            autoStopRunnable = new Runnable() {
+                @Override
+                public void run() {
+                    stopAlert();
+                }
+            };
+            ALERT_HANDLER.postDelayed(autoStopRunnable, ALERT_DURATION_MILLIS);
+        }
     }
 
     private void createChannel() {
@@ -2403,6 +2448,12 @@ public class TimerNotificationHelper {
                         .setUsage(AudioAttributes.USAGE_ALARM)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                         .build());
+                synchronized (ALERT_LOCK) {
+                    if (activeRingtone != null && activeRingtone.isPlaying()) {
+                        activeRingtone.stop();
+                    }
+                    activeRingtone = ringtone;
+                }
                 ringtone.play();
             }
         } catch (Exception ignored) {
@@ -2418,6 +2469,20 @@ public class TimerNotificationHelper {
             Vibrator vibrator = (Vibrator) context.getSystemService(Context.VIBRATOR_SERVICE);
             if (vibrator != null) {
                 vibrator.vibrate(new long[]{0L, 500L, 250L, 500L, 250L, 500L}, -1);
+            }
+        }
+    }
+
+    private void cancelVibration() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            VibratorManager manager = (VibratorManager) context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
+            if (manager != null) {
+                manager.getDefaultVibrator().cancel();
+            }
+        } else {
+            Vibrator vibrator = (Vibrator) context.getSystemService(Context.VIBRATOR_SERVICE);
+            if (vibrator != null) {
+                vibrator.cancel();
             }
         }
     }
@@ -5251,7 +5316,7 @@ async function deleteCategory(category) {
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { showConfirmDialog, showFailToast, showToast } from 'vant'
-import { useRouter } from 'vue-router'
+import { onBeforeRouteLeave, useRouter } from 'vue-router'
 import { imageUrl } from '../utils/bridge'
 import { useAppStore } from '../stores/app'
 
@@ -5403,6 +5468,16 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   if (stateTimer) window.clearInterval(stateTimer)
   store.setKeepScreenOn(false).catch(() => {})
+})
+
+onBeforeRouteLeave(async () => {
+  if (activeTimer.value?.status === 'completed') {
+    try {
+      await store.cancelTimer()
+    } catch (error) {
+      // 离开制作页不应因停止提醒失败而阻断导航。
+    }
+  }
 })
 </script>
 
@@ -5674,7 +5749,7 @@ const guides = [
       '可直接选择 30 秒、1、3、5、10、15、20、30 分钟预设，或输入 1 至 1440 分钟自定义时长。',
       '计时期间可暂停、继续或取消；锁屏、切出应用后到点仍会响铃震动提醒。'
     ],
-    tip: '独立倒计时与菜谱步骤计时共用一个后台时钟；启动新的计时会先提示替换当前计时。'
+    tip: '独立倒计时与菜谱步骤计时共用一个后台时钟；提醒响起后可立即关闭，无操作满 1 分钟会自动停止。'
   },
   {
     icon: 'share-o',
@@ -6039,6 +6114,19 @@ async function cancelStandaloneTimer() {
   }
 }
 
+async function acknowledgeStandaloneTimer() {
+  await cancelStandaloneTimer()
+  timerPopupVisible.value = false
+}
+
+async function closeTimerPopup() {
+  if (activeTimer.value?.status === 'completed') {
+    await acknowledgeStandaloneTimer()
+    return
+  }
+  timerPopupVisible.value = false
+}
+
 let cookingTimer = null
 
 onMounted(() => {
@@ -6152,11 +6240,11 @@ onBeforeUnmount(() => {
     </div>
 
     <van-button class="create-recipe" round type="primary" icon="plus" @click="openRecipeEditor">新建菜谱</van-button>
-    <van-popup v-model:show="timerPopupVisible" position="right" class="timer-popup" :style="{ width: '100%', height: '100%' }">
+    <van-popup v-model:show="timerPopupVisible" position="right" class="timer-popup" :close-on-click-overlay="false" :style="{ width: '100%', height: '100%' }">
       <section class="timer-sheet safe-area-bottom">
         <header class="timer-sheet-header">
           <div><van-icon name="clock-o" size="21" /><h2>做菜倒计时</h2></div>
-          <button type="button" aria-label="关闭倒计时" @click="timerPopupVisible = false"><van-icon name="cross" size="20" /></button>
+          <button type="button" aria-label="关闭倒计时" @click="closeTimerPopup"><van-icon name="cross" size="20" /></button>
         </header>
         <template v-if="activeTimer && activeTimer.status !== 'completed'">
           <p class="timer-label">{{ activeTimer.label || '做菜倒计时' }}</p>
@@ -6168,7 +6256,7 @@ onBeforeUnmount(() => {
         </template>
         <template v-else-if="activeTimer?.status === 'completed'">
           <p class="timer-complete">【{{ activeTimer.label || '做菜倒计时' }}】已完成</p>
-          <van-button block type="primary" :loading="timerBusy" @click="cancelStandaloneTimer">知道了</van-button>
+          <van-button block type="primary" :loading="timerBusy" @click="acknowledgeStandaloneTimer">知道了</van-button>
         </template>
         <template v-else>
           <p class="timer-intro">选择预设时长，或输入自定义分钟数后开始计时。</p>

@@ -13,6 +13,8 @@ import android.media.Ringtone;
 import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
@@ -24,6 +26,11 @@ import com.freecat.myrecipe.MainActivity;
 public class TimerNotificationHelper {
     public static final String CHANNEL_ID = "cooking_timer_alarm_v2";
     private static final int NOTIFICATION_ID = 1001;
+    private static final long ALERT_DURATION_MILLIS = 60_000L;
+    private static final Object ALERT_LOCK = new Object();
+    private static final Handler ALERT_HANDLER = new Handler(Looper.getMainLooper());
+    private static Ringtone activeRingtone;
+    private static Runnable autoStopRunnable;
     private final Context context;
 
     public TimerNotificationHelper(Context context) {
@@ -63,6 +70,42 @@ public class TimerNotificationHelper {
             manager.notify(NOTIFICATION_ID, notification);
         }
         playAlert();
+        scheduleAutoStop();
+    }
+
+    public void stopAlert() {
+        synchronized (ALERT_LOCK) {
+            if (autoStopRunnable != null) {
+                ALERT_HANDLER.removeCallbacks(autoStopRunnable);
+                autoStopRunnable = null;
+            }
+            if (activeRingtone != null) {
+                if (activeRingtone.isPlaying()) {
+                    activeRingtone.stop();
+                }
+                activeRingtone = null;
+            }
+        }
+        NotificationManager notificationManager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (notificationManager != null) {
+            notificationManager.cancel(NOTIFICATION_ID);
+        }
+        cancelVibration();
+    }
+
+    private void scheduleAutoStop() {
+        synchronized (ALERT_LOCK) {
+            if (autoStopRunnable != null) {
+                ALERT_HANDLER.removeCallbacks(autoStopRunnable);
+            }
+            autoStopRunnable = new Runnable() {
+                @Override
+                public void run() {
+                    stopAlert();
+                }
+            };
+            ALERT_HANDLER.postDelayed(autoStopRunnable, ALERT_DURATION_MILLIS);
+        }
     }
 
     private void createChannel() {
@@ -96,6 +139,12 @@ public class TimerNotificationHelper {
                         .setUsage(AudioAttributes.USAGE_ALARM)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                         .build());
+                synchronized (ALERT_LOCK) {
+                    if (activeRingtone != null && activeRingtone.isPlaying()) {
+                        activeRingtone.stop();
+                    }
+                    activeRingtone = ringtone;
+                }
                 ringtone.play();
             }
         } catch (Exception ignored) {
@@ -111,6 +160,20 @@ public class TimerNotificationHelper {
             Vibrator vibrator = (Vibrator) context.getSystemService(Context.VIBRATOR_SERVICE);
             if (vibrator != null) {
                 vibrator.vibrate(new long[]{0L, 500L, 250L, 500L, 250L, 500L}, -1);
+            }
+        }
+    }
+
+    private void cancelVibration() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            VibratorManager manager = (VibratorManager) context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
+            if (manager != null) {
+                manager.getDefaultVibrator().cancel();
+            }
+        } else {
+            Vibrator vibrator = (Vibrator) context.getSystemService(Context.VIBRATOR_SERVICE);
+            if (vibrator != null) {
+                vibrator.cancel();
             }
         }
     }
