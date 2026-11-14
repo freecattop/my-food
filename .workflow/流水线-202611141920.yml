@@ -19,16 +19,17 @@ stages:
           - npm config set registry https://registry.npmmirror.com
           - npm --prefix frontend install
           - npm run build:web
-          - apt-get update && apt-get install -y openjdk-8-jdk wget unzip
-          - export JAVA_HOME=/usr/lib/jvm/java-8-openjdk-amd64
+          - mkdir -p /usr/share/man/man1
+          - apt-get update && apt-get install -y openjdk-17-jdk wget unzip
+          - export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
           - export ANDROID_HOME=/opt/android-sdk
           - mkdir -p $ANDROID_HOME/cmdline-tools
           - wget -q https://dl.google.com/android/repository/commandlinetools-linux-9477386_latest.zip -O /tmp/tools.zip
           - unzip -q /tmp/tools.zip -d $ANDROID_HOME/cmdline-tools && mv $ANDROID_HOME/cmdline-tools/cmdline-tools $ANDROID_HOME/cmdline-tools/latest
-          - yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platform-tools" "platforms;android-30" "build-tools;30.0.3"
-          - wget -q https://mirrors.cloud.tencent.com/gradle/gradle-6.7.1-bin.zip -O /tmp/gradle.zip
+          - yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platform-tools" "platforms;android-33" "build-tools;33.0.2"
+          - wget -q https://mirrors.cloud.tencent.com/gradle/gradle-7.5.1-bin.zip -O /tmp/gradle.zip
           - unzip -q /tmp/gradle.zip -d /opt/
-          - export PATH=$PATH:/opt/gradle-6.7.1/bin
+          - export PATH=$PATH:/opt/gradle-7.5.1/bin
           - cd android && gradle --no-daemon assembleDebug
         artifacts:
           - name: DEBUG_APK
