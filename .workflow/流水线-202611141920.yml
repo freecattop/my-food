@@ -32,7 +32,7 @@ stages:
           - export PATH=$PATH:/opt/gradle-8.7/bin
           - cd android && gradle --no-daemon assembleDebug
         artifacts:
-          - name: 蓝味食笺
+          - name: BLUE_FLAVOR_APK
             path:
               - ./android/app/build/outputs/apk/debug/app-debug.apk
         caches:
