@@ -1,7 +1,9 @@
 @echo off
 setlocal
 set DIRNAME=%~dp0
-if "%DIRNAME%" == "" set DIRNAME=.
-set APP_HOME=%DIRNAME%
-set CLASSPATH=%APP_HOME%\gradle\wrapper\gradle-wrapper.jar
-"%JAVA_HOME%\bin\java.exe" -classpath "%CLASSPATH%" org.gradle.wrapper.GradleWrapperMain %*
+if "%JAVA_HOME%"=="" (
+  set JAVA_EXE=java.exe
+) else (
+  set JAVA_EXE=%JAVA_HOME%\bin\java.exe
+)
+"%JAVA_EXE%" -classpath "%DIRNAME%gradle\wrapper\gradle-wrapper.jar" org.gradle.wrapper.GradleWrapperMain %*

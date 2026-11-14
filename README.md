@@ -19,6 +19,14 @@ npm run build:apk
 npm run install:apk
 ```
 
+云端 Android Runner 也可直接执行：
+
+```sh
+npm --prefix frontend ci
+npm run build:web
+cd android && ./gradlew assembleDebug
+```
+
 首次构建前，将 Android SDK 路径写入 `android/local.properties`：
 
 ```properties
