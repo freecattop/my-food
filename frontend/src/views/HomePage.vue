@@ -18,7 +18,16 @@ let searchTimer = null
 let searchSequence = 0
 
 const difficultyLabels = ['简单', '较易', '普通', '较难', '困难']
-const timerPresets = [1, 3, 5, 10, 15, 20, 30]
+const timerPresets = [
+  { label: '30 秒', durationSeconds: 30 },
+  { label: '1 分钟', durationSeconds: 60 },
+  { label: '3 分钟', durationSeconds: 180 },
+  { label: '5 分钟', durationSeconds: 300 },
+  { label: '10 分钟', durationSeconds: 600 },
+  { label: '15 分钟', durationSeconds: 900 },
+  { label: '20 分钟', durationSeconds: 1200 },
+  { label: '30 分钟', durationSeconds: 1800 }
+]
 const currentPlan = computed(() => store.currentPlan.value)
 const activeCooking = computed(() => store.state.activeCooking)
 const activeTimer = computed(() => store.state.activeTimer)
@@ -99,11 +108,11 @@ async function requestTimerPermissionsIfNeeded() {
   return false
 }
 
-async function startStandaloneTimer(minutes) {
+async function startStandaloneTimer(durationSeconds, label) {
   if (timerBusy.value) return
-  const normalizedMinutes = Number(minutes)
-  if (!Number.isInteger(normalizedMinutes) || normalizedMinutes < 1 || normalizedMinutes > 1440) {
-    showFailToast('自定义计时需在1至1440分钟之间')
+  const normalizedSeconds = Number(durationSeconds)
+  if (!Number.isInteger(normalizedSeconds) || normalizedSeconds < 1 || normalizedSeconds > 86400) {
+    showFailToast('计时需在1秒至24小时之间')
     return
   }
   if (!await requestTimerPermissionsIfNeeded()) return
@@ -111,12 +120,12 @@ async function startStandaloneTimer(minutes) {
     if (hasRunningTimer.value) {
       await showConfirmDialog({
         title: '替换倒计时',
-        message: `启动 ${normalizedMinutes} 分钟倒计时将替换当前“${activeTimer.value.label || '倒计时'}”。`,
+        message: `启动 ${label}倒计时将替换当前“${activeTimer.value.label || '倒计时'}”。`,
         confirmButtonText: '替换'
       })
     }
     timerBusy.value = true
-    await store.startStandaloneTimer(normalizedMinutes * 60)
+    await store.startStandaloneTimer(normalizedSeconds, `做菜倒计时 · ${label}`)
     customMinutes.value = ''
   } catch (error) {
     if (error?.message) showFailToast(error.message)
@@ -284,10 +293,10 @@ onBeforeUnmount(() => {
         <template v-else>
           <p class="timer-intro">选择预设时长，或输入自定义分钟数后开始计时。</p>
           <div class="timer-presets">
-            <van-button v-for="minutes in timerPresets" :key="minutes" plain type="primary" :disabled="timerBusy" @click="startStandaloneTimer(minutes)">{{ minutes }} 分钟</van-button>
+            <van-button v-for="preset in timerPresets" :key="preset.durationSeconds" plain type="primary" :disabled="timerBusy" @click="startStandaloneTimer(preset.durationSeconds, preset.label)">{{ preset.label }}</van-button>
           </div>
           <van-field v-model="customMinutes" type="number" inputmode="numeric" label="自定义" placeholder="输入 1 至 1440 分钟" />
-          <van-button block type="primary" :loading="timerBusy" @click="startStandaloneTimer(customMinutes)">开始自定义计时</van-button>
+          <van-button block type="primary" :loading="timerBusy" @click="startStandaloneTimer(Number(customMinutes) * 60, `${customMinutes} 分钟`)">开始自定义计时</van-button>
         </template>
       </section>
     </van-popup>
@@ -300,7 +309,7 @@ onBeforeUnmount(() => {
 }
 
 .home-header {
-  padding: 20px 20px 10px;
+  padding: 30px 20px 10px;
 }
 
 .home-header h1 {

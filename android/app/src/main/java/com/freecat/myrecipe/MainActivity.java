@@ -2,6 +2,7 @@ package com.freecat.myrecipe;
 
 import android.annotation.SuppressLint;
 import android.Manifest;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
@@ -56,6 +57,9 @@ public class MainActivity extends AppCompatActivity {
     private boolean pendingOpenCooking;
     private boolean pendingOpenImport;
     private boolean keepScreenOnRequested;
+    private boolean handlingSystemBack;
+    private boolean exitConfirmationVisible;
+    private OnBackPressedCallback systemBackCallback;
 
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
@@ -107,23 +111,35 @@ public class MainActivity extends AppCompatActivity {
         ViewCompat.setOnApplyWindowInsetsListener(root, (view, windowInsets) -> {
             androidx.core.graphics.Insets insets = windowInsets.getInsets(
                     WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
-            view.setPadding(insets.left, 0, insets.right, 0);
+            view.setPadding(insets.left, insets.top, insets.right, 0);
             return windowInsets;
         });
         ViewCompat.requestApplyInsets(root);
         configureWebView();
         new Thread(() -> new RecipeTimerManager(this).restoreOnAppStart()).start();
-        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+        systemBackCallback = new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
-                if (webView != null && webView.canGoBack()) {
-                    webView.goBack();
+                if (webView == null || handlingSystemBack) {
                     return;
                 }
-                setEnabled(false);
-                getOnBackPressedDispatcher().onBackPressed();
+                handlingSystemBack = true;
+                webView.evaluateJavascript(
+                        "(function(){var timerClose=document.querySelector('.timer-popup .timer-sheet-header button');"
+                                + "if(timerClose&&timerClose.offsetParent!==null){timerClose.click();return true;}"
+                                + "var hash=window.location.hash||'#/';"
+                                + "if(hash!=='#/'&&hash!=='#'){"
+                                + "if(window.history.length>1){window.history.back();}"
+                                + "else{window.location.hash='#/';}return true;}return false;})()",
+                        result -> {
+                            handlingSystemBack = false;
+                            if (!"true".equals(result)) {
+                                finishFromSystemBack();
+                            }
+                        });
             }
-        });
+        };
+        getOnBackPressedDispatcher().addCallback(this, systemBackCallback);
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -346,6 +362,26 @@ public class MainActivity extends AppCompatActivity {
         }
         pendingOpenCooking = false;
         webView.evaluateJavascript("window.location.hash='#/cooking';", null);
+    }
+
+    private void finishFromSystemBack() {
+        if (exitConfirmationVisible || isFinishing()) {
+            return;
+        }
+        exitConfirmationVisible = true;
+        new AlertDialog.Builder(this)
+                .setTitle("关闭蓝味食笺")
+                .setMessage("确定要关闭应用吗？")
+                .setNegativeButton("取消", (dialog, which) -> exitConfirmationVisible = false)
+                .setPositiveButton("关闭", (dialog, which) -> {
+                    exitConfirmationVisible = false;
+                    if (systemBackCallback != null) {
+                        systemBackCallback.setEnabled(false);
+                    }
+                    getOnBackPressedDispatcher().onBackPressed();
+                })
+                .setOnCancelListener(dialog -> exitConfirmationVisible = false)
+                .show();
     }
 
     private void openImportPageIfNeeded() {

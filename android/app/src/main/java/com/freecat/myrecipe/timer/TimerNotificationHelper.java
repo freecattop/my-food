@@ -7,6 +7,8 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.media.AudioManager;
+import android.media.AudioAttributes;
 import android.media.Ringtone;
 import android.media.RingtoneManager;
 import android.net.Uri;
@@ -20,7 +22,7 @@ import androidx.core.content.ContextCompat;
 import com.freecat.myrecipe.MainActivity;
 
 public class TimerNotificationHelper {
-    public static final String CHANNEL_ID = "cooking_timer";
+    public static final String CHANNEL_ID = "cooking_timer_alarm_v2";
     private static final int NOTIFICATION_ID = 1001;
     private final Context context;
 
@@ -50,6 +52,9 @@ public class TimerNotificationHelper {
                 .setContentIntent(pendingIntent)
                 .setAutoCancel(true)
                 .setPriority(Notification.PRIORITY_HIGH)
+                .setCategory(Notification.CATEGORY_ALARM)
+                .setDefaults(Notification.DEFAULT_VIBRATE)
+                .setSound(getAlarmUri(), AudioManager.STREAM_ALARM)
                 .build();
         NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
         if (manager != null && (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
@@ -66,9 +71,16 @@ public class TimerNotificationHelper {
         }
         NotificationChannel channel = new NotificationChannel(
                 CHANNEL_ID,
-                "烹饪倒计时",
+                "烹饪倒计时提醒",
                 NotificationManager.IMPORTANCE_HIGH);
+        Uri alarmUri = getAlarmUri();
+        AudioAttributes audioAttributes = new AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ALARM)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build();
+        channel.setSound(alarmUri, audioAttributes);
         channel.enableVibration(true);
+        channel.setVibrationPattern(new long[]{0L, 500L, 250L, 500L, 250L, 500L});
         NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
         if (manager != null) {
             manager.createNotificationChannel(channel);
@@ -77,9 +89,13 @@ public class TimerNotificationHelper {
 
     private void playAlert() {
         try {
-            Uri soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
+            Uri soundUri = getAlarmUri();
             Ringtone ringtone = RingtoneManager.getRingtone(context, soundUri);
             if (ringtone != null) {
+                ringtone.setAudioAttributes(new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ALARM)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build());
                 ringtone.play();
             }
         } catch (Exception ignored) {
@@ -88,13 +104,21 @@ public class TimerNotificationHelper {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             VibratorManager manager = (VibratorManager) context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
             if (manager != null) {
-                manager.getDefaultVibrator().vibrate(VibrationEffect.createOneShot(500, VibrationEffect.DEFAULT_AMPLITUDE));
+                manager.getDefaultVibrator().vibrate(VibrationEffect.createWaveform(
+                        new long[]{0L, 500L, 250L, 500L, 250L, 500L}, -1));
             }
         } else {
             Vibrator vibrator = (Vibrator) context.getSystemService(Context.VIBRATOR_SERVICE);
             if (vibrator != null) {
-                vibrator.vibrate(500);
+                vibrator.vibrate(new long[]{0L, 500L, 250L, 500L, 250L, 500L}, -1);
             }
         }
+    }
+
+    private Uri getAlarmUri() {
+        Uri alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
+        return alarmUri == null
+                ? RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                : alarmUri;
     }
 }
