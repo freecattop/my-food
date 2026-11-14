@@ -91,6 +91,7 @@ export function useAppStore() {
     updateCookingProgress: (checkedIngredientIds, completedStepIds) => mutateCooking('updateCookingProgress', { checkedIngredientIds, completedStepIds }),
     finishCooking: () => mutateCooking('finishCooking'),
     startTimer: (payload) => mutateCooking('startTimer', payload),
+    startStandaloneTimer: (durationSeconds, label = '做菜倒计时') => mutateCooking('startStandaloneTimer', { durationSeconds, label }),
     pauseTimer: () => mutateCooking('pauseTimer'),
     resumeTimer: () => mutateCooking('resumeTimer'),
     cancelTimer: () => mutateCooking('cancelTimer'),

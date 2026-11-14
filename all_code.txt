@@ -428,6 +428,18 @@ public class AndroidBridge {
     }
 
     @JavascriptInterface
+    public void startStandaloneTimer(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                return cookingRepository.startStandaloneTimer(
+                        requiredLong(requestJson, "durationSeconds"),
+                        optionalString(requestJson, "label"));
+            }
+        });
+    }
+
+    @JavascriptInterface
     public void pauseTimer(String ignoredRequestJson, String callbackId) {
         execute(callbackId, new BridgeWork() {
             @Override
@@ -729,14 +741,19 @@ public class CookingRepository {
         return getCookingState();
     }
 
+    public CookingState startStandaloneTimer(long durationSeconds, String label) {
+        timerManager.startTimer(0L, null,
+                label == null || label.trim().length() == 0 ? "做菜倒计时" : label.trim(),
+                durationSeconds);
+        return getCookingState();
+    }
+
     public CookingState pauseTimer() {
-        requiredSession();
         timerManager.pauseTimer();
         return getCookingState();
     }
 
     public CookingState resumeTimer() {
-        requiredSession();
         timerManager.resumeTimer();
         return getCookingState();
     }
@@ -2059,8 +2076,9 @@ public class RecipeTimerManager {
         timer.endsAt = 0L;
         timer.remainingWhenPaused = 0L;
         database.activeTimerDao().upsert(timer);
-        Recipe recipe = database.recipeDao().findById(timer.recipeId);
-        notificationHelper.notifyTimerFinished(recipe == null ? "蓝味食笺" : recipe.title, timer.label);
+        Recipe recipe = timer.recipeId > 0 ? database.recipeDao().findById(timer.recipeId) : null;
+        notificationHelper.notifyTimerFinished(timer.recipeId,
+                recipe == null ? "蓝味食笺" : recipe.title, timer.label);
     }
 
     public TimerPermissionState getPermissionState() {
@@ -2232,10 +2250,12 @@ public class TimerNotificationHelper {
         this.context = context.getApplicationContext();
     }
 
-    public void notifyTimerFinished(String recipeTitle, String label) {
+    public void notifyTimerFinished(long recipeId, String recipeTitle, String label) {
         createChannel();
         Intent intent = new Intent(context, MainActivity.class);
-        intent.putExtra(MainActivity.EXTRA_OPEN_COOKING, true);
+        if (recipeId > 0) {
+            intent.putExtra(MainActivity.EXTRA_OPEN_COOKING, true);
+        }
         intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         PendingIntent pendingIntent = PendingIntent.getActivity(
                 context,
@@ -3668,7 +3688,7 @@ public class MainActivity extends AppCompatActivity {
         ViewCompat.setOnApplyWindowInsetsListener(root, (view, windowInsets) -> {
             androidx.core.graphics.Insets insets = windowInsets.getInsets(
                     WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
-            view.setPadding(insets.left, insets.top, insets.right, insets.bottom);
+            view.setPadding(insets.left, 0, insets.right, 0);
             return windowInsets;
         });
         ViewCompat.requestApplyInsets(root);
@@ -4168,6 +4188,7 @@ import RecipeDetailPage from '../views/RecipeDetailPage.vue'
 import CookingSessionPage from '../views/CookingSessionPage.vue'
 import DataSharePage from '../views/DataSharePage.vue'
 import ImportPreviewPage from '../views/ImportPreviewPage.vue'
+import GuidePage from '../views/GuidePage.vue'
 
 const router = createRouter({
   history: createWebHashHistory(),
@@ -4180,7 +4201,8 @@ const router = createRouter({
     { path: '/recipe/:id', name: 'recipe-detail', component: RecipeDetailPage },
     { path: '/cooking', name: 'cooking', component: CookingSessionPage },
     { path: '/data-share', name: 'data-share', component: DataSharePage },
-    { path: '/import-preview', name: 'import-preview', component: ImportPreviewPage }
+    { path: '/import-preview', name: 'import-preview', component: ImportPreviewPage },
+    { path: '/guide', name: 'guide', component: GuidePage }
   ]
 })
 
@@ -4281,6 +4303,7 @@ export function useAppStore() {
     updateCookingProgress: (checkedIngredientIds, completedStepIds) => mutateCooking('updateCookingProgress', { checkedIngredientIds, completedStepIds }),
     finishCooking: () => mutateCooking('finishCooking'),
     startTimer: (payload) => mutateCooking('startTimer', payload),
+    startStandaloneTimer: (durationSeconds, label = '做菜倒计时') => mutateCooking('startStandaloneTimer', { durationSeconds, label }),
     pauseTimer: () => mutateCooking('pauseTimer'),
     resumeTimer: () => mutateCooking('resumeTimer'),
     cancelTimer: () => mutateCooking('cancelTimer'),
@@ -4831,6 +4854,20 @@ function callMock(method, payload) {
     }
     return mockCookingState()
   }
+  if (method === 'startStandaloneTimer') {
+    const durationSeconds = Number(payload.durationSeconds)
+    if (!Number.isInteger(durationSeconds) || durationSeconds < 1 || durationSeconds > 86400) throw new Error('计时需在1秒至24小时之间')
+    mockState.activeTimer = {
+      id: 1,
+      recipeId: 0,
+      stepId: null,
+      label: String(payload.label || '做菜倒计时'),
+      endsAt: now + durationSeconds * 1000,
+      remainingWhenPaused: 0,
+      status: 'running'
+    }
+    return mockCookingState()
+  }
   if (method === 'pauseTimer') {
     const timer = mockState.activeTimer
     if (!timer || timer.status === 'completed') throw new Error('当前没有可操作的倒计时')
@@ -5361,6 +5398,7 @@ async function exportBackup() {
 
     <section class="share-card about-card">
       <div class="card-heading"><van-icon name="info-o" size="20" /><h2>关于《蓝味食笺》</h2></div>
+      <van-cell title="使用指南与功能说明" label="了解多方案管理、厨房防息屏倒计时与离线分享" is-link @click="router.push('/guide')" />
       <p>所有数据仅保存在当前设备。本应用没有账号体系、没有云端同步，也不申请网络权限。</p>
       <span>当前版本 0.1.0</span>
     </section>
@@ -5380,10 +5418,268 @@ async function exportBackup() {
 </style>
 
 
+===== D:\work\codex_data\my\my-food\frontend\src\views\GuidePage.vue =====
+<script setup>
+import { useRouter } from 'vue-router'
+
+const router = useRouter()
+
+const guides = [
+  {
+    icon: 'apps-o',
+    title: '多方案与分类管理',
+    steps: [
+      '点击首页左上角的方案胶囊，切换正在使用的菜谱本。',
+      '在方案管理中创建独立菜谱本，例如家常菜谱、减脂餐单或烘焙集。',
+      '进入分类管理，自由新增、重命名或删除分类。'
+    ],
+    tip: '系统“未分类”会始终保留，删除分类后的菜谱会自动归入这里。'
+  },
+  {
+    icon: 'edit',
+    title: '记录与编辑菜谱',
+    steps: [
+      '点击首页右下角“新建菜谱”，填写菜名、分类、用时和难度。',
+      '从手机相册选择封面图或步骤配图，应用会自动压缩并保存在本机。',
+      '添加食材与用量，按顺序写下做法，并为需要控时的步骤设置预设计时。'
+    ],
+    tip: '步骤至少保留一条；预设计时支持 1 秒至 24 小时。'
+  },
+  {
+    icon: 'search',
+    title: '按菜名或食材快速检索',
+    steps: [
+      '在首页顶部搜索框输入关键词。',
+      '系统会同时匹配当前方案内的菜谱名称与食材名称。',
+      '点击横向分类标签，可与搜索条件叠加筛选。'
+    ],
+    tip: '例如先选“汤羹煲仔”，再搜索“排骨”，就能更快缩小范围。'
+  },
+  {
+    icon: 'clock-o',
+    title: '沉浸式制作与后台倒计时',
+    steps: [
+      '在菜谱详情页点击“开始制作”，进入厨房模式。',
+      '点击备料清单和步骤卡片记录进度，屏幕会自动保持常亮。',
+      '点击步骤计时胶囊启动原生倒计时，锁屏或切出应用后到点仍会提醒。'
+    ],
+    tip: '制作中的菜谱不可编辑或删除；点击右上角“结束制作”即可恢复。'
+  },
+  {
+    icon: 'clock-o',
+    title: '首页独立做菜倒计时',
+    steps: [
+      '点击首页右上角时钟图标，无需选择菜谱即可打开全屏倒计时。',
+      '可直接选择 1、3、5、10、15、20、30 分钟预设，或输入 1 至 1440 分钟自定义时长。',
+      '计时期间可暂停、继续或取消；锁屏、切出应用后到点仍会响铃震动提醒。'
+    ],
+    tip: '独立倒计时与菜谱步骤计时共用一个后台时钟；启动新的计时会先提示替换当前计时。'
+  },
+  {
+    icon: 'share-o',
+    title: '.myrecipe 文件分享与新设备迁移',
+    steps: [
+      '在菜谱详情页点击“分享”，导出单道菜谱。',
+      '在“数据与分享”页面分享当前方案，或生成全部方案的迁移备份。',
+      '通过微信或文件管理器点击 .myrecipe 文件，唤起应用预览后再导入。'
+    ],
+    tip: '文件包会包含实际图片；导入永不覆盖已有菜谱，只会创建独立副本。'
+  },
+  {
+    icon: 'scan',
+    title: '纯文本二维码面对面分享',
+    steps: [
+      '在菜谱详情页点击“分享 -> 生成纯文本二维码”。',
+      '朋友在“数据与分享”页面选择“扫描菜谱二维码”。',
+      '扫码后先查看导入预览，再选择目标方案创建副本。'
+    ],
+    tip: '二维码不包含图片。文字内容较多时，请改用 .myrecipe 文件分享。'
+  }
+]
+</script>
+
+<template>
+  <section class="page guide-page">
+    <van-nav-bar title="使用指南" left-text="返回" left-arrow @click-left="router.back()" />
+
+    <section class="brand-card">
+      <div class="brand-icon"><van-icon name="notes-o" size="28" /></div>
+      <div>
+        <h1>蓝味食笺</h1>
+        <p>纯本地离线私人菜谱本 · 无账号 · 无广告 · 零网络权限</p>
+      </div>
+      <div class="feature-badges">
+        <span>100% 本地存储</span>
+        <span>厨房/独立倒计时</span>
+        <span>文件/扫码离线分享</span>
+      </div>
+    </section>
+
+    <section class="guide-list">
+      <article v-for="(guide, index) in guides" :key="guide.title" class="guide-card">
+        <div class="guide-heading">
+          <span class="guide-index">{{ String(index + 1).padStart(2, '0') }}</span>
+          <van-icon :name="guide.icon" size="21" />
+          <h2>{{ guide.title }}</h2>
+        </div>
+        <ol>
+          <li v-for="step in guide.steps" :key="step">{{ step }}</li>
+        </ol>
+        <p class="guide-tip"><van-icon name="bulb-o" />{{ guide.tip }}</p>
+      </article>
+    </section>
+
+    <footer class="guide-actions safe-area-bottom">
+      <van-button block type="primary" @click="router.back()">我知道了，开始使用</van-button>
+    </footer>
+  </section>
+</template>
+
+<style scoped>
+.guide-page { padding-bottom: 112px; }
+
+.brand-card,
+.guide-card {
+  margin: 16px 20px;
+  border: 1px solid var(--hairline-border);
+  border-radius: 14px;
+  background: var(--card-background);
+  box-shadow: var(--card-shadow);
+}
+
+.brand-card {
+  display: grid;
+  grid-template-columns: 46px minmax(0, 1fr);
+  gap: 12px;
+  padding: 18px;
+}
+
+.brand-icon {
+  display: flex;
+  width: 46px;
+  height: 46px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 12px;
+  background: var(--brand-soft);
+  color: var(--brand-color);
+}
+
+.brand-card h1 {
+  margin: 1px 0 5px;
+  color: var(--text-primary);
+  font-family: "Songti SC", "STSong", serif;
+  font-size: 21px;
+  letter-spacing: 2px;
+}
+
+.brand-card p {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.feature-badges {
+  display: flex;
+  grid-column: 1 / -1;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 3px;
+}
+
+.feature-badges span {
+  padding: 5px 8px;
+  border-radius: 12px;
+  background: var(--brand-soft);
+  color: var(--brand-color);
+  font-size: 12px;
+}
+
+.guide-list { padding-bottom: 2px; }
+
+.guide-card { padding: 16px; }
+
+.guide-heading {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--brand-color);
+}
+
+.guide-index {
+  display: inline-flex;
+  width: 28px;
+  height: 25px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 7px;
+  background: var(--brand-soft);
+  color: var(--brand-color);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.guide-heading h2 {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 17px;
+}
+
+.guide-card ol {
+  margin: 13px 0 12px;
+  padding-left: 21px;
+  color: var(--text-primary);
+}
+
+.guide-card li {
+  margin-bottom: 8px;
+  padding-left: 2px;
+  font-size: 14px;
+  line-height: 1.65;
+}
+
+.guide-card li:last-child { margin-bottom: 0; }
+
+.guide-tip {
+  display: flex;
+  gap: 6px;
+  margin: 0;
+  padding: 9px 10px;
+  border-radius: 9px;
+  background: var(--wood-soft);
+  color: #9a714c;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.guide-tip .van-icon { flex: 0 0 auto; margin-top: 3px; }
+
+.guide-actions {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 3;
+  padding: 14px 20px max(20px, calc(env(safe-area-inset-bottom) + 12px));
+  border-top: 1px solid var(--hairline-border);
+  background: var(--card-background);
+}
+
+.guide-actions :deep(.van-button) {
+  min-height: 44px;
+  border-color: var(--brand-color);
+  border-radius: 22px;
+  background: var(--brand-color);
+  color: #ffffff;
+}
+</style>
+
+
 ===== D:\work\codex_data\my\my-food\frontend\src\views\HomePage.vue =====
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { showFailToast } from 'vant'
+import { showConfirmDialog, showFailToast } from 'vant'
 import { useRouter } from 'vue-router'
 import { imageUrl } from '../utils/bridge'
 import { useAppStore } from '../stores/app'
@@ -5394,12 +5690,23 @@ const keyword = ref('')
 const categoryId = ref(0)
 const recipes = ref([])
 const searching = ref(false)
+const timerPopupVisible = ref(false)
+const timerBusy = ref(false)
+const customMinutes = ref('')
 let searchTimer = null
 let searchSequence = 0
 
 const difficultyLabels = ['简单', '较易', '普通', '较难', '困难']
+const timerPresets = [1, 3, 5, 10, 15, 20, 30]
 const currentPlan = computed(() => store.currentPlan.value)
 const activeCooking = computed(() => store.state.activeCooking)
+const activeTimer = computed(() => store.state.activeTimer)
+const standaloneTimer = computed(() => activeTimer.value && Number(activeTimer.value.recipeId) === 0)
+const hasRunningTimer = computed(() => activeTimer.value && activeTimer.value.status !== 'completed')
+const orderedCategories = computed(() => [
+  ...store.state.categories.filter((category) => !category.system),
+  ...store.state.categories.filter((category) => category.system)
+])
 
 function categoryName(categoryIdValue) {
   return store.state.categories.find((category) => category.id === categoryIdValue)?.name || '未分类'
@@ -5446,11 +5753,87 @@ function formatRemaining(milliseconds) {
     : `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
 }
 
+async function openTimerPopup() {
+  try {
+    await store.getCookingState()
+    timerPopupVisible.value = true
+  } catch (error) {
+    showFailToast(error.message || '读取倒计时失败')
+  }
+}
+
+async function requestTimerPermissionsIfNeeded() {
+  const permissions = store.state.timerPermissions
+  if (permissions?.notificationGranted && permissions?.exactAlarmGranted) return true
+  try {
+    await showConfirmDialog({
+      title: '需要计时权限',
+      message: '启动倒计时需要通知与精确闹钟权限，请在系统设置中授权。',
+      confirmButtonText: '去授权'
+    })
+    await store.requestTimerPermissions()
+  } catch (error) {
+    if (error?.message) showFailToast(error.message)
+  }
+  return false
+}
+
+async function startStandaloneTimer(minutes) {
+  if (timerBusy.value) return
+  const normalizedMinutes = Number(minutes)
+  if (!Number.isInteger(normalizedMinutes) || normalizedMinutes < 1 || normalizedMinutes > 1440) {
+    showFailToast('自定义计时需在1至1440分钟之间')
+    return
+  }
+  if (!await requestTimerPermissionsIfNeeded()) return
+  try {
+    if (hasRunningTimer.value) {
+      await showConfirmDialog({
+        title: '替换倒计时',
+        message: `启动 ${normalizedMinutes} 分钟倒计时将替换当前“${activeTimer.value.label || '倒计时'}”。`,
+        confirmButtonText: '替换'
+      })
+    }
+    timerBusy.value = true
+    await store.startStandaloneTimer(normalizedMinutes * 60)
+    customMinutes.value = ''
+  } catch (error) {
+    if (error?.message) showFailToast(error.message)
+  } finally {
+    timerBusy.value = false
+  }
+}
+
+async function toggleStandaloneTimer() {
+  if (!activeTimer.value || timerBusy.value) return
+  timerBusy.value = true
+  try {
+    if (activeTimer.value.status === 'running') await store.pauseTimer()
+    else await store.resumeTimer()
+  } catch (error) {
+    showFailToast(error.message || '倒计时操作失败')
+  } finally {
+    timerBusy.value = false
+  }
+}
+
+async function cancelStandaloneTimer() {
+  if (timerBusy.value) return
+  timerBusy.value = true
+  try {
+    await store.cancelTimer()
+  } catch (error) {
+    showFailToast(error.message || '取消倒计时失败')
+  } finally {
+    timerBusy.value = false
+  }
+}
+
 let cookingTimer = null
 
 onMounted(() => {
   cookingTimer = window.setInterval(() => {
-    if (store.state.activeCooking) store.getCookingState().catch(() => {})
+    if (store.state.activeCooking || store.state.activeTimer) store.getCookingState().catch(() => {})
   }, 1000)
 })
 
@@ -5475,70 +5858,118 @@ onBeforeUnmount(() => {
           <span>{{ currentPlan?.name || '方案一' }}</span>
           <van-icon name="arrow-down" size="12" />
         </button>
-        <button class="data-button" type="button" aria-label="数据与分享" @click="router.push('/data-share')">
-          <van-icon name="share-o" size="21" />
-        </button>
+        <div class="home-actions">
+          <button class="data-button" :class="{ 'timer-active': hasRunningTimer }" type="button" title="做菜倒计时" aria-label="做菜倒计时" @click="openTimerPopup">
+            <van-icon name="clock-o" size="21" />
+          </button>
+          <button class="data-button" type="button" title="管理分类" aria-label="管理分类" @click="router.push('/categories')">
+            <van-icon name="apps-o" size="21" />
+          </button>
+          <button class="data-button" type="button" title="使用指南" aria-label="使用指南" @click="router.push('/guide')">
+            <van-icon name="question-o" size="21" />
+          </button>
+          <button class="data-button" type="button" title="数据与分享" aria-label="数据与分享" @click="router.push('/data-share')">
+            <van-icon name="share-o" size="21" />
+          </button>
+        </div>
       </div>
     </header>
 
     <div class="home-content">
       <van-search v-model="keyword" shape="round" placeholder="搜索菜名或食材" />
+      <button v-if="standaloneTimer" class="standalone-timer-banner" type="button" @click="openTimerPopup">
+        <span><van-icon name="clock-o" /> {{ activeTimer.label || '做菜倒计时' }}</span>
+        <strong v-if="activeTimer.status === 'completed'">已完成</strong>
+        <strong v-else>{{ formatRemaining(store.state.timerRemainingMillis) }}</strong>
+        <van-icon name="arrow" />
+      </button>
       <button v-if="activeCooking" class="cooking-banner" type="button" @click="router.push('/cooking')">
         <span>正在制作：《{{ activeCooking.recipeDetail?.recipe?.title || '菜谱' }}》</span>
         <strong v-if="store.state.activeTimer && store.state.activeTimer.status !== 'completed'">{{ formatRemaining(store.state.timerRemainingMillis) }}</strong>
         <van-icon name="arrow" />
       </button>
-      <div class="category-row" role="tablist" aria-label="分类筛选">
-        <button class="category-chip" :class="{ active: categoryId === 0 }" type="button" @click="categoryId = 0">全部</button>
-        <button
-          v-for="category in store.state.categories"
-          :key="category.id"
-          class="category-chip"
-          :class="{ active: categoryId === category.id }"
-          type="button"
-          @click="categoryId = category.id"
-        >
-          {{ category.name }}
-        </button>
-        <button class="category-manage" type="button" aria-label="管理分类" @click="router.push('/categories')">管理</button>
-      </div>
+      <section class="recipe-browser">
+        <aside class="category-column" role="tablist" aria-label="分类筛选" aria-orientation="vertical">
+          <button class="category-chip" :class="{ active: categoryId === 0 }" type="button" @click="categoryId = 0">全部</button>
+          <button
+            v-for="category in orderedCategories"
+            :key="category.id"
+            class="category-chip"
+            :class="{ active: categoryId === category.id }"
+            type="button"
+            @click="categoryId = category.id"
+          >
+            {{ category.name }}
+          </button>
+        </aside>
 
-      <section v-if="recipes.length" class="recipe-list" aria-label="菜谱列表">
-        <article
-          v-for="recipe in recipes"
-          :key="recipe.id"
-          class="recipe-card"
-          role="button"
-          tabindex="0"
-          @click="router.push(`/recipe/${recipe.id}`)"
-          @keydown.enter="router.push(`/recipe/${recipe.id}`)"
-        >
-          <img v-if="recipe.coverImage" class="recipe-cover-image" :src="imageUrl(recipe.coverImage)" :alt="recipe.title">
-          <div v-else class="recipe-cover-placeholder" aria-hidden="true">
-            <span class="utensil-icon">餐</span>
-          </div>
-          <div class="recipe-copy">
-            <h2>{{ recipe.title }}</h2>
-            <div class="recipe-tags">
-              <span>{{ categoryName(recipe.categoryId) }}</span>
-            </div>
-            <div class="recipe-meta">
-              <span v-if="recipe.cookTime"><van-icon name="clock-o" />{{ recipe.cookTime }} 分钟</span>
-              <span><van-icon name="star-o" />{{ difficultyLabel(recipe.difficulty) }}</span>
-            </div>
-          </div>
-        </article>
-      </section>
-      <section v-else class="empty-state">
-        <van-loading v-if="searching" size="24" />
-        <template v-else>
-          <h2>{{ keyword ? '没有找到匹配的菜谱' : '还没有菜谱' }}</h2>
-          <p>{{ keyword ? '换一个关键词试试' : '从第一道菜开始记录吧' }}</p>
-        </template>
+        <div class="recipe-panel">
+          <section v-if="recipes.length" class="recipe-list" aria-label="菜谱列表">
+            <article
+              v-for="recipe in recipes"
+              :key="recipe.id"
+              class="recipe-card"
+              role="button"
+              tabindex="0"
+              @click="router.push(`/recipe/${recipe.id}`)"
+              @keydown.enter="router.push(`/recipe/${recipe.id}`)"
+            >
+              <img v-if="recipe.coverImage" class="recipe-cover-image" :src="imageUrl(recipe.coverImage)" :alt="recipe.title">
+              <div v-else class="recipe-cover-placeholder" aria-hidden="true">
+                <span class="utensil-icon">餐</span>
+              </div>
+              <div class="recipe-copy">
+                <h2>{{ recipe.title }}</h2>
+                <div class="recipe-tags">
+                  <span>{{ categoryName(recipe.categoryId) }}</span>
+                </div>
+                <div class="recipe-meta">
+                  <span v-if="recipe.cookTime"><van-icon name="clock-o" />{{ recipe.cookTime }} 分钟</span>
+                  <span><van-icon name="star-o" />{{ difficultyLabel(recipe.difficulty) }}</span>
+                </div>
+              </div>
+            </article>
+          </section>
+          <section v-else class="empty-state">
+            <van-loading v-if="searching" size="24" />
+            <template v-else>
+              <h2>{{ keyword ? '没有找到匹配的菜谱' : '还没有菜谱' }}</h2>
+              <p>{{ keyword ? '换一个关键词试试' : '从第一道菜开始记录吧' }}</p>
+            </template>
+          </section>
+        </div>
       </section>
     </div>
 
     <van-button class="create-recipe" round type="primary" icon="plus" @click="openRecipeEditor">新建菜谱</van-button>
+    <van-popup v-model:show="timerPopupVisible" position="right" class="timer-popup" :style="{ width: '100%', height: '100%' }">
+      <section class="timer-sheet safe-area-bottom">
+        <header class="timer-sheet-header">
+          <div><van-icon name="clock-o" size="21" /><h2>做菜倒计时</h2></div>
+          <button type="button" aria-label="关闭倒计时" @click="timerPopupVisible = false"><van-icon name="cross" size="20" /></button>
+        </header>
+        <template v-if="activeTimer && activeTimer.status !== 'completed'">
+          <p class="timer-label">{{ activeTimer.label || '做菜倒计时' }}</p>
+          <strong class="timer-clock">{{ formatRemaining(store.state.timerRemainingMillis) }}</strong>
+          <div class="timer-controls">
+            <van-button block type="primary" :loading="timerBusy" @click="toggleStandaloneTimer">{{ activeTimer.status === 'running' ? '暂停' : '继续' }}</van-button>
+            <van-button block plain type="primary" :disabled="timerBusy" @click="cancelStandaloneTimer">取消</van-button>
+          </div>
+        </template>
+        <template v-else-if="activeTimer?.status === 'completed'">
+          <p class="timer-complete">【{{ activeTimer.label || '做菜倒计时' }}】已完成</p>
+          <van-button block type="primary" :loading="timerBusy" @click="cancelStandaloneTimer">知道了</van-button>
+        </template>
+        <template v-else>
+          <p class="timer-intro">选择预设时长，或输入自定义分钟数后开始计时。</p>
+          <div class="timer-presets">
+            <van-button v-for="minutes in timerPresets" :key="minutes" plain type="primary" :disabled="timerBusy" @click="startStandaloneTimer(minutes)">{{ minutes }} 分钟</van-button>
+          </div>
+          <van-field v-model="customMinutes" type="number" inputmode="numeric" label="自定义" placeholder="输入 1 至 1440 分钟" />
+          <van-button block type="primary" :loading="timerBusy" @click="startStandaloneTimer(customMinutes)">开始自定义计时</van-button>
+        </template>
+      </section>
+    </van-popup>
   </section>
 </template>
 
@@ -5548,7 +5979,7 @@ onBeforeUnmount(() => {
 }
 
 .home-header {
-  padding: max(28px, calc(env(safe-area-inset-top) + 14px)) 20px 10px;
+  padding: 20px 20px 10px;
 }
 
 .home-header h1 {
@@ -5568,10 +5999,15 @@ onBeforeUnmount(() => {
   margin-top: 18px;
 }
 
+.home-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .plan-selector,
 .data-button,
-.category-chip,
-.category-manage {
+.category-chip {
   border: 0;
   background: transparent;
 }
@@ -5597,16 +6033,13 @@ onBeforeUnmount(() => {
   color: var(--brand-color);
 }
 
-.home-content {
-  padding-bottom: 86px;
+.data-button.timer-active {
+  border-radius: 50%;
+  background: var(--brand-soft);
 }
 
-.category-row {
-  display: flex;
-  gap: 8px;
-  overflow-x: auto;
-  padding: 7px 20px 16px;
-  scrollbar-width: none;
+.home-content {
+  padding-bottom: 86px;
 }
 
 .cooking-banner {
@@ -5624,6 +6057,24 @@ onBeforeUnmount(() => {
   text-align: left;
 }
 
+.standalone-timer-banner {
+  display: flex;
+  width: calc(100% - 40px);
+  min-height: 42px;
+  margin: 2px 20px 10px;
+  padding: 0 12px;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid #d9e4e7;
+  border-radius: 12px;
+  background: var(--brand-soft);
+  color: var(--text-primary);
+  text-align: left;
+}
+
+.standalone-timer-banner span { display: inline-flex; min-width: 0; flex: 1; align-items: center; gap: 6px; overflow: hidden; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+.standalone-timer-banner strong { color: var(--brand-color); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; }
+
 .cooking-banner span {
   min-width: 0;
   flex: 1;
@@ -5639,20 +6090,41 @@ onBeforeUnmount(() => {
   font-size: 13px;
 }
 
-.category-row::-webkit-scrollbar {
-  display: none;
+
+.recipe-browser {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+  padding: 7px 20px 0;
 }
 
-.category-chip,
-.category-manage {
-  flex: 0 0 auto;
-  min-height: 34px;
-  padding: 0 13px;
+.category-column {
+  position: sticky;
+  top: 8px;
+  display: flex;
+  max-height: calc(100vh - 170px);
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  padding-bottom: 12px;
+  scrollbar-width: none;
+}
+
+.category-column::-webkit-scrollbar { display: none; }
+
+.category-chip {
+  width: 100%;
+  min-height: 38px;
+  padding: 6px 8px;
   border: 1px solid var(--hairline-border);
-  border-radius: 17px;
+  border-radius: 10px;
   background: var(--card-background);
   color: var(--text-secondary);
   font-size: 14px;
+  line-height: 1.35;
+  text-align: center;
+  word-break: break-word;
 }
 
 .category-chip.active {
@@ -5661,13 +6133,8 @@ onBeforeUnmount(() => {
   color: #ffffff;
 }
 
-.category-manage {
-  border-style: dashed;
-  color: var(--brand-color);
-}
-
 .recipe-list {
-  padding: 0 20px;
+  min-width: 0;
 }
 
 .recipe-card {
@@ -5682,6 +6149,10 @@ onBeforeUnmount(() => {
   background: var(--card-background);
   box-shadow: var(--card-shadow);
 }
+
+.recipe-panel { min-width: 0; }
+
+.recipe-panel .empty-state { padding: 46px 12px; }
 
 .recipe-cover-image,
 .recipe-cover-placeholder {
@@ -5766,6 +6237,23 @@ onBeforeUnmount(() => {
   min-width: 124px;
   box-shadow: 0 2px 10px rgba(44, 51, 56, 0.08);
 }
+
+.timer-sheet { display: flex; min-height: 100dvh; flex-direction: column; padding: max(20px, env(safe-area-inset-top)) 20px max(20px, calc(env(safe-area-inset-bottom) + 12px)); background: var(--page-background); }
+.timer-sheet-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+.timer-sheet-header > div { display: flex; align-items: center; gap: 8px; color: var(--brand-color); }
+.timer-sheet-header h2 { margin: 0; color: var(--text-primary); font-size: 18px; }
+.timer-sheet-header button { display: inline-flex; width: 36px; height: 36px; align-items: center; justify-content: center; border: 0; border-radius: 50%; background: var(--page-background); color: var(--text-secondary); }
+.timer-intro { margin: auto 0 18px; color: var(--text-secondary); font-size: 14px; line-height: 1.6; text-align: center; }
+.timer-presets { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-bottom: 14px; }
+.timer-presets :deep(.van-button) { height: 38px; padding: 0 4px; border-radius: 10px; font-size: 13px; }
+.timer-sheet :deep(.van-field) { margin: 0 0 12px; padding: 10px 12px; border: 1px solid var(--hairline-border); border-radius: 10px; background: var(--page-background); }
+.timer-sheet :deep(.van-button--primary) { min-height: 44px; border-color: var(--brand-color); border-radius: 22px; background: var(--brand-color); color: #ffffff; }
+.timer-sheet :deep(.van-button--primary.van-button--plain) { background: #ffffff; color: var(--brand-color); }
+.timer-label { margin: auto 0 0; overflow: hidden; color: var(--text-secondary); font-size: 15px; text-align: center; text-overflow: ellipsis; white-space: nowrap; }
+.timer-clock { display: block; margin: 10px 0 auto; color: var(--text-primary); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 56px; letter-spacing: 1px; text-align: center; }
+.timer-controls { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.timer-complete { margin: auto 0 18px; color: #9a714c; font-size: 18px; text-align: center; }
+
 </style>
 
 
@@ -6496,6 +6984,10 @@ onMounted(load)
 .recipe-actions :deep(.van-button--primary.van-button--plain) {
   color: var(--brand-color);
   border-color: var(--brand-color);
+}
+
+.recipe-actions :deep(.van-button--primary.van-button--plain .van-button__text) {
+  color: var(--brand-color);
 }
 
 .recipe-actions :deep(.van-button--danger.van-button--plain) {

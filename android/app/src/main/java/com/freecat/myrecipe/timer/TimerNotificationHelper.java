@@ -28,10 +28,12 @@ public class TimerNotificationHelper {
         this.context = context.getApplicationContext();
     }
 
-    public void notifyTimerFinished(String recipeTitle, String label) {
+    public void notifyTimerFinished(long recipeId, String recipeTitle, String label) {
         createChannel();
         Intent intent = new Intent(context, MainActivity.class);
-        intent.putExtra(MainActivity.EXTRA_OPEN_COOKING, true);
+        if (recipeId > 0) {
+            intent.putExtra(MainActivity.EXTRA_OPEN_COOKING, true);
+        }
         intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         PendingIntent pendingIntent = PendingIntent.getActivity(
                 context,

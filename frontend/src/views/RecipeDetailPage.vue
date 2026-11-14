@@ -403,6 +403,10 @@ onMounted(load)
   border-color: var(--brand-color);
 }
 
+.recipe-actions :deep(.van-button--primary.van-button--plain .van-button__text) {
+  color: var(--brand-color);
+}
+
 .recipe-actions :deep(.van-button--danger.van-button--plain) {
   color: #c85a53;
   border-color: #c85a53;

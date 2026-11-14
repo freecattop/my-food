@@ -426,6 +426,18 @@ public class AndroidBridge {
     }
 
     @JavascriptInterface
+    public void startStandaloneTimer(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                return cookingRepository.startStandaloneTimer(
+                        requiredLong(requestJson, "durationSeconds"),
+                        optionalString(requestJson, "label"));
+            }
+        });
+    }
+
+    @JavascriptInterface
     public void pauseTimer(String ignoredRequestJson, String callbackId) {
         execute(callbackId, new BridgeWork() {
             @Override

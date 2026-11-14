@@ -94,14 +94,19 @@ public class CookingRepository {
         return getCookingState();
     }
 
+    public CookingState startStandaloneTimer(long durationSeconds, String label) {
+        timerManager.startTimer(0L, null,
+                label == null || label.trim().length() == 0 ? "做菜倒计时" : label.trim(),
+                durationSeconds);
+        return getCookingState();
+    }
+
     public CookingState pauseTimer() {
-        requiredSession();
         timerManager.pauseTimer();
         return getCookingState();
     }
 
     public CookingState resumeTimer() {
-        requiredSession();
         timerManager.resumeTimer();
         return getCookingState();
     }

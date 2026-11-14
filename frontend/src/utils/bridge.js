@@ -513,6 +513,20 @@ function callMock(method, payload) {
     }
     return mockCookingState()
   }
+  if (method === 'startStandaloneTimer') {
+    const durationSeconds = Number(payload.durationSeconds)
+    if (!Number.isInteger(durationSeconds) || durationSeconds < 1 || durationSeconds > 86400) throw new Error('计时需在1秒至24小时之间')
+    mockState.activeTimer = {
+      id: 1,
+      recipeId: 0,
+      stepId: null,
+      label: String(payload.label || '做菜倒计时'),
+      endsAt: now + durationSeconds * 1000,
+      remainingWhenPaused: 0,
+      status: 'running'
+    }
+    return mockCookingState()
+  }
   if (method === 'pauseTimer') {
     const timer = mockState.activeTimer
     if (!timer || timer.status === 'completed') throw new Error('当前没有可操作的倒计时')

@@ -92,6 +92,7 @@ async function exportBackup() {
 
     <section class="share-card about-card">
       <div class="card-heading"><van-icon name="info-o" size="20" /><h2>关于《蓝味食笺》</h2></div>
+      <van-cell title="使用指南与功能说明" label="了解多方案管理、厨房防息屏倒计时与离线分享" is-link @click="router.push('/guide')" />
       <p>所有数据仅保存在当前设备。本应用没有账号体系、没有云端同步，也不申请网络权限。</p>
       <span>当前版本 0.1.0</span>
     </section>

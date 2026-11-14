@@ -7,6 +7,7 @@ import RecipeDetailPage from '../views/RecipeDetailPage.vue'
 import CookingSessionPage from '../views/CookingSessionPage.vue'
 import DataSharePage from '../views/DataSharePage.vue'
 import ImportPreviewPage from '../views/ImportPreviewPage.vue'
+import GuidePage from '../views/GuidePage.vue'
 
 const router = createRouter({
   history: createWebHashHistory(),
@@ -19,7 +20,8 @@ const router = createRouter({
     { path: '/recipe/:id', name: 'recipe-detail', component: RecipeDetailPage },
     { path: '/cooking', name: 'cooking', component: CookingSessionPage },
     { path: '/data-share', name: 'data-share', component: DataSharePage },
-    { path: '/import-preview', name: 'import-preview', component: ImportPreviewPage }
+    { path: '/import-preview', name: 'import-preview', component: ImportPreviewPage },
+    { path: '/guide', name: 'guide', component: GuidePage }
   ]
 })
 

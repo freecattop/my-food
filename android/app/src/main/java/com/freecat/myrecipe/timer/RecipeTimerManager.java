@@ -104,8 +104,9 @@ public class RecipeTimerManager {
         timer.endsAt = 0L;
         timer.remainingWhenPaused = 0L;
         database.activeTimerDao().upsert(timer);
-        Recipe recipe = database.recipeDao().findById(timer.recipeId);
-        notificationHelper.notifyTimerFinished(recipe == null ? "蓝味食笺" : recipe.title, timer.label);
+        Recipe recipe = timer.recipeId > 0 ? database.recipeDao().findById(timer.recipeId) : null;
+        notificationHelper.notifyTimerFinished(timer.recipeId,
+                recipe == null ? "蓝味食笺" : recipe.title, timer.label);
     }
 
     public TimerPermissionState getPermissionState() {

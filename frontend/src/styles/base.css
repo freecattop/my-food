@@ -105,7 +105,7 @@ textarea {
   --van-nav-bar-title-text-color: var(--text-primary);
   --van-nav-bar-text-color: var(--brand-color);
   min-height: 56px;
-  padding-top: max(14px, env(safe-area-inset-top));
+  padding-top: 0;
   position: relative;
   z-index: 20;
   background: var(--page-background);
