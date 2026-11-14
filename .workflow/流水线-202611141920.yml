@@ -14,7 +14,7 @@ stages:
       - step: build@nodejs
         name: build-web
         displayName: 1. 编译Vue前端资源
-        nodeVersion: "20"
+        nodeVersion: "20.10.0"
         commands:
           - npm config set registry https://registry.npmmirror.com
           - npm --prefix frontend install
