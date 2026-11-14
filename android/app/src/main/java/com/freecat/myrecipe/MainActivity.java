@@ -46,7 +46,7 @@ public class MainActivity extends AppCompatActivity {
         });
         androidBridge = new AndroidBridge(webView, new PlanRepository(this));
         webView.addJavascriptInterface(androidBridge, "AndroidBridge");
-        webView.loadUrl("https://appassets.androidplatform.net/assets/index.html");
+        webView.loadUrl("https://appassets.androidplatform.net/assets/web/index.html");
     }
 
     @Override
