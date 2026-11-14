@@ -36,6 +36,7 @@ public class PlanRepository {
 
     public BootstrapState getBootstrapState() {
         ensureInitialPlan();
+        cleanOrphanImages();
         long selectedPlanId = getSelectedPlanId();
         List<Plan> plans = database.planDao().list();
         Plan selectedPlan = database.planDao().findById(selectedPlanId);
@@ -220,6 +221,32 @@ public class PlanRepository {
         imageFileNames.addAll(database.recipeDao().listCoverImageNamesByPlan(planId));
         imageFileNames.addAll(database.recipeStepDao().listStepImageNamesByPlan(planId));
         return imageFileNames;
+    }
+
+    private void cleanOrphanImages() {
+        File[] imageFiles = imagesDir.listFiles();
+        if (imageFiles == null) {
+            return;
+        }
+        Set<String> referencedImageFileNames = new HashSet<>();
+        referencedImageFileNames.addAll(database.recipeDao().listAllCoverImageNames());
+        referencedImageFileNames.addAll(database.recipeStepDao().listAllStepImageNames());
+        try {
+            File canonicalImagesDir = imagesDir.getCanonicalFile();
+            for (File imageFile : imageFiles) {
+                String fileName = imageFile.getName();
+                if (!imageFile.isFile() || fileName.endsWith(".tmp") || !isSafeImageFileName(fileName)) {
+                    continue;
+                }
+                File canonicalImageFile = imageFile.getCanonicalFile();
+                if (canonicalImagesDir.equals(canonicalImageFile.getParentFile())
+                        && !referencedImageFileNames.contains(fileName)) {
+                    canonicalImageFile.delete();
+                }
+            }
+        } catch (IOException ignored) {
+            // 目录解析失败时不删除任何文件。
+        }
     }
 
     private void deleteImageFiles(Set<String> imageFileNames) {

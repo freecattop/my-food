@@ -1,6 +1,7 @@
 package com.freecat.myrecipe;
 
 import android.annotation.SuppressLint;
+import android.net.Uri;
 import android.os.Bundle;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -9,21 +10,29 @@ import android.webkit.WebViewClient;
 
 import androidx.annotation.Nullable;
 import androidx.activity.OnBackPressedCallback;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.webkit.WebViewAssetLoader;
 
 import com.freecat.myrecipe.bridge.AndroidBridge;
 import com.freecat.myrecipe.data.PlanRepository;
+import com.freecat.myrecipe.data.RecipeRepository;
 
 import java.io.File;
 
 public class MainActivity extends AppCompatActivity {
     private WebView webView;
     private AndroidBridge androidBridge;
+    private ActivityResultLauncher<String> imagePickerLauncher;
+    private String pendingImageCallbackId;
 
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        imagePickerLauncher = registerForActivityResult(
+                new ActivityResultContracts.GetContent(),
+                this::onImageSelected);
         webView = new WebView(this);
         setContentView(webView);
         configureWebView();
@@ -56,9 +65,33 @@ public class MainActivity extends AppCompatActivity {
                 return assetLoader.shouldInterceptRequest(request.getUrl());
             }
         });
-        androidBridge = new AndroidBridge(webView, new PlanRepository(this));
+        androidBridge = new AndroidBridge(
+                webView,
+                new PlanRepository(this),
+                new RecipeRepository(this),
+                this::pickImage);
         webView.addJavascriptInterface(androidBridge, "AndroidBridge");
         webView.loadUrl("https://appassets.androidplatform.net/assets/web/index.html");
+    }
+
+    private void pickImage(String callbackId) {
+        runOnUiThread(() -> {
+            if (pendingImageCallbackId != null) {
+                androidBridge.completeImageSelection(callbackId, null, "已有图片选择请求");
+                return;
+            }
+            pendingImageCallbackId = callbackId;
+            imagePickerLauncher.launch("image/*");
+        });
+    }
+
+    private void onImageSelected(@Nullable Uri uri) {
+        String callbackId = pendingImageCallbackId;
+        pendingImageCallbackId = null;
+        if (callbackId == null || androidBridge == null) {
+            return;
+        }
+        androidBridge.completeImageSelection(callbackId, uri, null);
     }
 
     @Override

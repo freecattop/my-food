@@ -44,6 +44,23 @@ export function useAppStore() {
     clearPlan: (planId) => mutate('clearPlan', { planId }),
     createCategory: (planId, name) => mutate('createCategory', { planId, name }),
     renameCategory: (categoryId, name) => mutate('renameCategory', { categoryId, name }),
-    deleteCategory: (categoryId) => mutate('deleteCategory', { categoryId })
+    deleteCategory: (categoryId) => mutate('deleteCategory', { categoryId }),
+    getPlanRecipeCount: (planId) => callNative('getPlanRecipeCount', { planId }),
+    getCategoryRecipeCount: (categoryId) => callNative('getCategoryRecipeCount', { categoryId }),
+    getRecipeDetail: (recipeId) => callNative('getRecipeDetail', { recipeId }),
+    async saveRecipe(recipe) {
+      const detail = await callNative('saveRecipe', recipe)
+      await refresh()
+      return detail
+    },
+    deleteRecipe: (recipeId) => mutate('deleteRecipe', { recipeId }),
+    searchRecipes(categoryId, keyword) {
+      return callNative('searchRecipes', {
+        planId: state.selectedPlanId,
+        categoryId,
+        keyword
+      })
+    },
+    pickAndCompressImage: () => callNative('pickAndCompressImage')
   }
 }

@@ -1,7 +1,24 @@
 :root {
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  color: #172033;
-  background: #f6f8fc;
+  --van-primary-color: #6b8e9b;
+  --van-button-primary-background: #6b8e9b;
+  --van-button-primary-border-color: #6b8e9b;
+  --van-background: #faf8f5;
+  --van-background-2: #ffffff;
+  --van-border-color: #e8e4dc;
+  --van-border-radius-md: 12px;
+  --page-background: #faf8f5;
+  --card-background: #ffffff;
+  --hairline-border: #e8e4dc;
+  --brand-color: #6b8e9b;
+  --brand-soft: #eef3f5;
+  --wood-color: #b68d66;
+  --wood-soft: #f5efe8;
+  --text-primary: #2c3338;
+  --text-secondary: #7a8288;
+  --card-shadow: 0 2px 10px rgba(44, 51, 56, 0.03);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+  color: var(--text-primary);
+  background: var(--page-background);
 }
 
 * {
@@ -12,13 +29,17 @@ body {
   margin: 0;
   min-width: 320px;
   min-height: 100vh;
-  background: #f6f8fc;
+  background: var(--page-background);
 }
 
 button,
 input,
 textarea {
   font: inherit;
+}
+
+button {
+  -webkit-tap-highlight-color: transparent;
 }
 
 .app-shell {
@@ -33,45 +54,78 @@ textarea {
 .page {
   min-height: 100vh;
   padding-bottom: 32px;
+  background: var(--page-background);
 }
 
 .page-header {
-  padding: 20px 20px 12px;
-  background: #f6f8fc;
+  padding: 20px 20px 14px;
+  background: var(--page-background);
 }
 
 .page-title {
   margin: 0;
+  color: var(--text-primary);
   font-size: 22px;
   line-height: 30px;
 }
 
 .page-subtitle {
-  margin: 5px 0 0;
-  color: #6b7280;
+  margin: 6px 0 0;
+  color: var(--text-secondary);
   font-size: 14px;
+  line-height: 1.55;
 }
 
 .surface {
-  margin: 0 16px 12px;
+  margin: 0 20px 14px;
   overflow: hidden;
-  border: 1px solid #e5eaf2;
-  border-radius: 8px;
-  background: #ffffff;
+  border: 1px solid var(--hairline-border);
+  border-radius: 14px;
+  background: var(--card-background);
+  box-shadow: var(--card-shadow);
 }
 
 .empty-state {
-  padding: 52px 24px;
+  padding: 54px 24px;
   text-align: center;
-  color: #64748b;
+  color: var(--text-secondary);
 }
 
 .empty-state h2 {
   margin: 0 0 8px;
-  color: #172033;
+  color: var(--text-primary);
   font-size: 18px;
+  font-weight: 600;
 }
 
 .safe-area-bottom {
   padding-bottom: max(16px, env(safe-area-inset-bottom));
+}
+
+.van-nav-bar {
+  --van-nav-bar-background: var(--page-background);
+  --van-nav-bar-title-text-color: var(--text-primary);
+  --van-nav-bar-text-color: var(--brand-color);
+}
+
+.van-cell-group,
+.van-cell {
+  --van-cell-background: var(--card-background);
+  --van-cell-text-color: var(--text-primary);
+  --van-cell-label-color: var(--text-secondary);
+  --van-cell-border-color: var(--hairline-border);
+}
+
+.van-cell-group--inset {
+  margin: 0;
+  overflow: hidden;
+  border-radius: 0;
+}
+
+.van-button--primary {
+  box-shadow: none;
+}
+
+.van-popup {
+  --van-popup-background: var(--card-background);
 }

@@ -1,41 +1,85 @@
 <script setup>
-import { computed, ref } from 'vue'
-import { showToast } from 'vant'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { showFailToast, showToast } from 'vant'
 import { useRouter } from 'vue-router'
+import { imageUrl } from '../utils/bridge'
 import { useAppStore } from '../stores/app'
 
 const router = useRouter()
 const store = useAppStore()
 const keyword = ref('')
 const categoryId = ref(0)
+const recipes = ref([])
+const searching = ref(false)
+let searchTimer = null
+let searchSequence = 0
 
-const recipes = computed(() => {
-  const normalizedKeyword = keyword.value.trim().toLowerCase()
-  return store.state.recipes.filter((recipe) => {
-    const categoryMatches = categoryId.value === 0 || recipe.categoryId === categoryId.value
-    const keywordMatches = !normalizedKeyword || recipe.title.toLowerCase().includes(normalizedKeyword)
-    return categoryMatches && keywordMatches
-  })
-})
+const difficultyLabels = ['简单', '较易', '普通', '较难', '困难']
+const currentPlan = computed(() => store.currentPlan.value)
+
+function categoryName(categoryIdValue) {
+  return store.state.categories.find((category) => category.id === categoryIdValue)?.name || '未分类'
+}
+
+function difficultyLabel(difficulty) {
+  return difficultyLabels[(difficulty || 3) - 1] || '普通'
+}
+
+function scheduleSearch() {
+  if (searchTimer) clearTimeout(searchTimer)
+  searchTimer = setTimeout(runSearch, 250)
+}
+
+async function runSearch() {
+  const requestId = ++searchSequence
+  if (!store.state.selectedPlanId) {
+    recipes.value = []
+    return
+  }
+  searching.value = true
+  try {
+    const result = await store.searchRecipes(categoryId.value, keyword.value)
+    if (requestId === searchSequence) recipes.value = result
+  } catch (error) {
+    if (requestId === searchSequence) showFailToast(error.message || '搜索失败')
+  } finally {
+    if (requestId === searchSequence) searching.value = false
+  }
+}
 
 function openRecipeEditor() {
-  showToast('菜谱录入将在下一开发阶段接入')
+  const query = categoryId.value > 0 ? { categoryId: String(categoryId.value) } : undefined
+  router.push({ path: '/recipe/new', query })
 }
+
+watch(() => store.state.selectedPlanId, () => {
+  categoryId.value = 0
+})
+
+watch([() => store.state.selectedPlanId, categoryId, keyword], scheduleSearch, { immediate: true })
+
+onBeforeUnmount(() => {
+  if (searchTimer) clearTimeout(searchTimer)
+})
 </script>
 
 <template>
   <section class="page home-page">
     <header class="home-header">
-      <button class="plan-selector" type="button" @click="router.push('/plans')">
-        <span class="plan-label">当前方案</span>
-        <strong>{{ store.currentPlan.value?.name || '方案' }}</strong>
-        <span class="plan-arrow">›</span>
-      </button>
-      <button class="data-button" type="button" aria-label="数据与分享" @click="showToast('数据与分享将在后续阶段接入')">⋯</button>
+      <h1>蓝味食笺</h1>
+      <div class="home-toolbar">
+        <button class="plan-selector" type="button" @click="router.push('/plans')">
+          <span>{{ currentPlan?.name || '方案一' }}</span>
+          <van-icon name="arrow-down" size="12" />
+        </button>
+        <button class="data-button" type="button" aria-label="数据与分享" @click="showToast('数据与分享将在后续阶段接入')">
+          <van-icon name="share-o" size="21" />
+        </button>
+      </div>
     </header>
 
     <div class="home-content">
-      <van-search v-model="keyword" shape="round" placeholder="搜索菜名" />
+      <van-search v-model="keyword" shape="round" placeholder="搜索菜名或食材" />
       <div class="category-row" role="tablist" aria-label="分类筛选">
         <button class="category-chip" :class="{ active: categoryId === 0 }" type="button" @click="categoryId = 0">全部</button>
         <button
@@ -52,17 +96,37 @@ function openRecipeEditor() {
       </div>
 
       <section v-if="recipes.length" class="recipe-list" aria-label="菜谱列表">
-        <article v-for="recipe in recipes" :key="recipe.id" class="recipe-card">
-          <div class="recipe-cover">无封面</div>
+        <article
+          v-for="recipe in recipes"
+          :key="recipe.id"
+          class="recipe-card"
+          role="button"
+          tabindex="0"
+          @click="router.push(`/recipe/${recipe.id}`)"
+          @keydown.enter="router.push(`/recipe/${recipe.id}`)"
+        >
+          <img v-if="recipe.coverImage" class="recipe-cover-image" :src="imageUrl(recipe.coverImage)" :alt="recipe.title">
+          <div v-else class="recipe-cover-placeholder" aria-hidden="true">
+            <span class="utensil-icon">餐</span>
+          </div>
           <div class="recipe-copy">
             <h2>{{ recipe.title }}</h2>
-            <p>{{ recipe.cookTime ? `${recipe.cookTime} 分钟` : '用时未填写' }}</p>
+            <div class="recipe-tags">
+              <span>{{ categoryName(recipe.categoryId) }}</span>
+            </div>
+            <div class="recipe-meta">
+              <span v-if="recipe.cookTime"><van-icon name="clock-o" />{{ recipe.cookTime }} 分钟</span>
+              <span><van-icon name="star-o" />{{ difficultyLabel(recipe.difficulty) }}</span>
+            </div>
           </div>
         </article>
       </section>
       <section v-else class="empty-state">
-        <h2>{{ keyword ? '没有找到匹配的菜谱' : '还没有菜谱' }}</h2>
-        <p>{{ keyword ? '换一个关键词试试' : '从第一道菜开始记录吧' }}</p>
+        <van-loading v-if="searching" size="24" />
+        <template v-else>
+          <h2>{{ keyword ? '没有找到匹配的菜谱' : '还没有菜谱' }}</h2>
+          <p>{{ keyword ? '换一个关键词试试' : '从第一道菜开始记录吧' }}</p>
+        </template>
       </section>
     </div>
 
@@ -72,14 +136,28 @@ function openRecipeEditor() {
 
 <style scoped>
 .home-page {
-  background: #f6f8fc;
+  background: var(--page-background);
 }
 
 .home-header {
+  padding: 22px 20px 10px;
+}
+
+.home-header h1 {
+  margin: 0;
+  color: var(--text-primary);
+  font-family: "Songti SC", "STSong", serif;
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: 2px;
+  text-align: center;
+}
+
+.home-toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 18px 20px 8px;
+  margin-top: 18px;
 }
 
 .plan-selector,
@@ -91,39 +169,24 @@ function openRecipeEditor() {
 }
 
 .plan-selector {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  position: relative;
-  padding: 0 26px 0 0;
-  color: #172033;
-  text-align: left;
-}
-
-.plan-label {
-  color: #64748b;
-  font-size: 12px;
-}
-
-.plan-selector strong {
-  margin-top: 2px;
-  font-size: 24px;
-  line-height: 32px;
-}
-
-.plan-arrow {
-  position: absolute;
-  right: 0;
-  bottom: 3px;
-  color: #94a3b8;
-  font-size: 22px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 34px;
+  padding: 0 13px;
+  border-radius: 20px;
+  background: var(--brand-soft);
+  color: var(--text-primary);
+  font-size: 14px;
 }
 
 .data-button {
-  width: 40px;
-  height: 40px;
-  color: #475569;
-  font-size: 28px;
+  display: inline-flex;
+  width: 34px;
+  height: 34px;
+  align-items: center;
+  justify-content: center;
+  color: var(--brand-color);
 }
 
 .home-content {
@@ -134,7 +197,7 @@ function openRecipeEditor() {
   display: flex;
   gap: 8px;
   overflow-x: auto;
-  padding: 5px 20px 14px;
+  padding: 7px 20px 16px;
   scrollbar-width: none;
 }
 
@@ -147,68 +210,122 @@ function openRecipeEditor() {
   flex: 0 0 auto;
   min-height: 34px;
   padding: 0 13px;
-  border: 1px solid #d9e1ed;
+  border: 1px solid var(--hairline-border);
   border-radius: 17px;
-  color: #475569;
+  background: var(--card-background);
+  color: var(--text-secondary);
   font-size: 14px;
 }
 
 .category-chip.active {
-  border-color: #2563eb;
-  background: #2563eb;
+  border-color: var(--brand-color);
+  background: var(--brand-color);
   color: #ffffff;
 }
 
 .category-manage {
   border-style: dashed;
-  color: #2563eb;
+  color: var(--brand-color);
 }
 
 .recipe-list {
-  padding: 0 16px;
+  padding: 0 20px;
 }
 
 .recipe-card {
   display: flex;
-  gap: 14px;
-  min-height: 104px;
-  margin-bottom: 12px;
+  min-height: 112px;
+  margin-bottom: 14px;
+  padding: 12px;
+  gap: 12px;
   overflow: hidden;
-  border: 1px solid #e5eaf2;
-  border-radius: 8px;
-  background: #ffffff;
+  border: 1px solid var(--hairline-border);
+  border-radius: 14px;
+  background: var(--card-background);
+  box-shadow: var(--card-shadow);
 }
 
-.recipe-cover {
+.recipe-cover-image,
+.recipe-cover-placeholder {
+  width: 88px;
+  min-width: 88px;
+  height: 88px;
+  border-radius: 10px;
+  object-fit: cover;
+}
+
+.recipe-cover-placeholder {
   display: flex;
-  width: 104px;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  background: #e7eefb;
-  color: #64748b;
-  font-size: 12px;
+  background: linear-gradient(145deg, #eef3f5, #e1ebee);
+  color: var(--brand-color);
+}
+
+.utensil-icon {
+  display: flex;
+  width: 31px;
+  height: 31px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  font-family: "Songti SC", serif;
+  font-size: 15px;
 }
 
 .recipe-copy {
-  padding: 16px 12px 12px 0;
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  padding: 2px 0;
 }
 
 .recipe-copy h2 {
   margin: 0;
-  font-size: 17px;
+  overflow: hidden;
+  color: var(--text-primary);
+  font-size: 16px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.recipe-copy p {
-  margin: 8px 0 0;
-  color: #64748b;
-  font-size: 13px;
+.recipe-tags {
+  display: flex;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+
+.recipe-tags span {
+  padding: 3px 7px;
+  border-radius: 10px;
+  background: var(--wood-soft);
+  color: #9a714c;
+  font-size: 12px;
+}
+
+.recipe-meta {
+  display: flex;
+  gap: 12px;
+  margin-top: auto;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.recipe-meta span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .create-recipe {
   position: fixed;
   right: 20px;
   bottom: max(20px, env(safe-area-inset-bottom));
-  min-width: 126px;
-  box-shadow: 0 8px 18px rgba(37, 99, 235, 0.28);
+  min-width: 124px;
+  box-shadow: 0 2px 10px rgba(44, 51, 56, 0.08);
 }
 </style>

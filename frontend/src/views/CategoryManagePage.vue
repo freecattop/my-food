@@ -37,7 +37,8 @@ async function saveName(name) {
 
 async function deleteCategory(category) {
   try {
-    await showConfirmDialog({ title: '删除分类', message: `“${category.name}”中的菜谱将移入未分类。`, confirmButtonText: '删除' })
+    const recipeCount = await store.getCategoryRecipeCount(category.id)
+    await showConfirmDialog({ title: '删除分类', message: `“${category.name}”下共有 ${recipeCount} 道菜谱，删除后将移入未分类。`, confirmButtonText: '删除' })
     await store.deleteCategory(category.id)
     showSuccessToast('分类已删除')
   } catch (error) {
@@ -82,7 +83,7 @@ async function deleteCategory(category) {
 
 <style scoped>
 .manage-header {
-  padding: 0 0 12px;
+  padding: 0 0 14px;
 }
 
 .manage-header :deep(.van-nav-bar) {
@@ -98,7 +99,30 @@ async function deleteCategory(category) {
   gap: 8px;
 }
 
+.category-actions :deep(.van-button) {
+  border-radius: 16px;
+}
+
+.surface :deep(.van-cell) {
+  padding: 15px 14px;
+}
+
+.surface :deep(.van-cell__title) {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.surface :deep(.van-cell__label) {
+  margin-top: 4px;
+  color: var(--text-secondary);
+}
+
 .page-actions {
-  margin: 20px 16px 0;
+  margin: 22px 20px 0;
+}
+
+.page-actions :deep(.van-button) {
+  min-height: 44px;
+  border-radius: 22px;
 }
 </style>

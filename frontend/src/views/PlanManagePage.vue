@@ -46,7 +46,8 @@ async function selectPlan(plan) {
 
 async function clearPlan(plan) {
   try {
-    await showConfirmDialog({ title: '清空方案', message: `将删除“${plan.name}”中的全部菜谱和图片，此操作无法恢复。`, confirmButtonText: '清空' })
+    const recipeCount = await store.getPlanRecipeCount(plan.id)
+    await showConfirmDialog({ title: '清空方案', message: `“${plan.name}”中共有 ${recipeCount} 道菜谱，将同时删除关联图片。此操作无法恢复。`, confirmButtonText: '清空' })
     await store.clearPlan(plan.id)
     showSuccessToast('方案已清空')
   } catch (error) {
@@ -56,7 +57,8 @@ async function clearPlan(plan) {
 
 async function deletePlan(plan) {
   try {
-    await showConfirmDialog({ title: '删除方案', message: `将删除“${plan.name}”及其全部分类、菜谱和图片，此操作无法恢复。`, confirmButtonText: '删除' })
+    const recipeCount = await store.getPlanRecipeCount(plan.id)
+    await showConfirmDialog({ title: '删除方案', message: `“${plan.name}”中共有 ${recipeCount} 道菜谱，将同时删除全部分类和关联图片。此操作无法恢复。`, confirmButtonText: '删除' })
     await store.deletePlan(plan.id)
     showSuccessToast('方案已删除')
   } catch (error) {
@@ -112,7 +114,7 @@ async function deletePlan(plan) {
 
 <style scoped>
 .manage-header {
-  padding: 0 0 12px;
+  padding: 0 0 14px;
 }
 
 .manage-header :deep(.van-nav-bar) {
@@ -128,7 +130,30 @@ async function deletePlan(plan) {
   gap: 8px;
 }
 
+.plan-actions :deep(.van-button) {
+  border-radius: 16px;
+}
+
+.surface :deep(.van-cell) {
+  padding: 15px 14px;
+}
+
+.surface :deep(.van-cell__title) {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.surface :deep(.van-cell__label) {
+  margin-top: 4px;
+  color: var(--text-secondary);
+}
+
 .page-actions {
-  margin: 20px 16px 0;
+  margin: 22px 20px 0;
+}
+
+.page-actions :deep(.van-button) {
+  min-height: 44px;
+  border-radius: 22px;
 }
 </style>

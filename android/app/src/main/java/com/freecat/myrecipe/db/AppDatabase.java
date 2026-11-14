@@ -7,6 +7,8 @@ import androidx.room.Room;
 import androidx.room.RoomDatabase;
 
 import com.freecat.myrecipe.db.dao.CategoryDao;
+import com.freecat.myrecipe.db.dao.CookingSessionDao;
+import com.freecat.myrecipe.db.dao.IngredientDao;
 import com.freecat.myrecipe.db.dao.PlanDao;
 import com.freecat.myrecipe.db.dao.RecipeDao;
 import com.freecat.myrecipe.db.dao.RecipeStepDao;
@@ -32,6 +34,10 @@ public abstract class AppDatabase extends RoomDatabase {
     public abstract RecipeDao recipeDao();
 
     public abstract RecipeStepDao recipeStepDao();
+
+    public abstract IngredientDao ingredientDao();
+
+    public abstract CookingSessionDao cookingSessionDao();
 
     public static AppDatabase getInstance(Context context) {
         if (instance == null) {

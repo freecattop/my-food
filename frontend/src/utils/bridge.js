@@ -5,6 +5,8 @@ const mockState = {
   plans: [],
   categories: [],
   recipes: [],
+  ingredients: [],
+  steps: [],
   selectedPlanId: 0
 }
 
@@ -17,36 +19,166 @@ function clone(value) {
   return JSON.parse(JSON.stringify(value))
 }
 
+function imageFileUrl(value) {
+  if (!value) return ''
+  if (/^(data:|blob:|https?:|\/images\/)/.test(value)) return value
+  return `/images/${value}`
+}
+
+export function imageUrl(value) {
+  return imageFileUrl(value)
+}
+
+function createDefaultCategories(planId) {
+  ;['未分类', '家常小炒', '汤羹煲仔', '烘焙甜点', '减脂轻食'].forEach((name, index) => {
+    mockState.categories.push({ id: nextId(), planId, name, system: index === 0, sortOrder: index })
+  })
+}
+
 function mockBootstrap() {
   if (mockState.plans.length === 0) {
     const now = Date.now()
     const plan = { id: nextId(), name: '方案一', lastOpenedAt: now, createdAt: now, updatedAt: now }
     mockState.plans.push(plan)
     mockState.selectedPlanId = plan.id
-    ;['未分类', '家常小炒', '汤羹煲仔', '烘焙甜点', '减脂轻食'].forEach((name, index) => {
-      mockState.categories.push({ id: nextId(), planId: plan.id, name, system: index === 0, sortOrder: index })
-    })
+    createDefaultCategories(plan.id)
   }
   const selectedPlanId = mockState.selectedPlanId
-  return {
+  return clone({
     plans: mockState.plans.slice().sort((left, right) => right.lastOpenedAt - left.lastOpenedAt),
     selectedPlanId,
     categories: mockState.categories.filter((item) => item.planId === selectedPlanId),
-    recipes: mockState.recipes.filter((item) => item.planId === selectedPlanId)
-  }
+    recipes: mockState.recipes.filter((item) => item.planId === selectedPlanId).sort((left, right) => right.updatedAt - left.updatedAt)
+  })
 }
 
 function getMockPlan(planId) {
-  const plan = mockState.plans.find((item) => item.id === planId)
+  const plan = mockState.plans.find((item) => item.id === Number(planId))
   if (!plan) throw new Error('方案不存在')
   return plan
 }
 
-function requiredText(value, fieldName) {
+function getMockRecipe(recipeId) {
+  const recipe = mockState.recipes.find((item) => item.id === Number(recipeId))
+  if (!recipe) throw new Error('菜谱不存在')
+  return recipe
+}
+
+function getMockCategory(categoryId) {
+  const category = mockState.categories.find((item) => item.id === Number(categoryId))
+  if (!category) throw new Error('分类不存在')
+  return category
+}
+
+function requiredText(value, fieldName, maxLength = 30) {
   const normalized = String(value || '').trim()
   if (!normalized) throw new Error(`${fieldName}不能为空`)
-  if (normalized.length > 30) throw new Error(`${fieldName}不能超过30字`)
+  if (normalized.length > maxLength) throw new Error(`${fieldName}不能超过${maxLength}字`)
   return normalized
+}
+
+function normalizeImage(value) {
+  if (!value) return null
+  if (String(value).includes('/') && !String(value).startsWith('data:') && !String(value).startsWith('blob:')) throw new Error('图片文件名无效')
+  return String(value)
+}
+
+function recipeDetail(recipeId) {
+  const recipe = getMockRecipe(recipeId)
+  return clone({
+    recipe,
+    ingredients: mockState.ingredients.filter((item) => item.recipeId === recipe.id).sort((left, right) => left.sortOrder - right.sortOrder),
+    steps: mockState.steps.filter((item) => item.recipeId === recipe.id).sort((left, right) => left.stepNumber - right.stepNumber),
+    cooking: false
+  })
+}
+
+function normalizeCookTime(value) {
+  if (value === null || value === undefined || value === '') return null
+  const cookTime = Number(value)
+  if (!Number.isInteger(cookTime) || cookTime < 1 || cookTime > 1440) throw new Error('用时需在1至1440分钟之间')
+  return cookTime
+}
+
+function normalizeDifficulty(value) {
+  const difficulty = Number(value || 3)
+  if (!Number.isInteger(difficulty) || difficulty < 1 || difficulty > 5) throw new Error('难度值无效')
+  return difficulty
+}
+
+function normalizeIngredients(items) {
+  return (items || []).reduce((result, item) => {
+    const name = String(item?.name || '').trim()
+    if (name) result.push({ name, amount: String(item?.amount || '').trim() })
+    return result
+  }, [])
+}
+
+function normalizeSteps(items) {
+  if (!Array.isArray(items) || items.length === 0) throw new Error('至少保留一个步骤')
+  return items.map((item) => {
+    const description = requiredText(item?.description, '步骤描述', 1000)
+    const rawTimer = item?.timerSeconds
+    const timerSeconds = rawTimer === null || rawTimer === undefined || rawTimer === '' ? 0 : Number(rawTimer)
+    if (!Number.isInteger(timerSeconds) || timerSeconds < 0 || timerSeconds > 86400) throw new Error('步骤计时需在1秒至24小时之间')
+    return { description, stepImage: normalizeImage(item?.stepImage), timerSeconds }
+  })
+}
+
+function saveMockRecipe(payload) {
+  const plan = getMockPlan(payload.planId)
+  const title = requiredText(payload.title, '菜谱名称', 60)
+  const selectedCategory = Number(payload.categoryId || 0)
+  const category = selectedCategory > 0
+    ? getMockCategory(selectedCategory)
+    : mockState.categories.find((item) => item.planId === plan.id && item.system)
+  if (!category || category.planId !== plan.id) throw new Error('分类不属于当前方案')
+  const ingredients = normalizeIngredients(payload.ingredients)
+  const steps = normalizeSteps(payload.steps)
+  const now = Date.now()
+  const recipeId = Number(payload.id || 0)
+  const recipe = recipeId ? getMockRecipe(recipeId) : { id: nextId(), planId: plan.id }
+  if (recipe.planId !== plan.id) throw new Error('不能将菜谱移动到其他方案')
+  recipe.categoryId = category.id
+  recipe.title = title
+  recipe.coverImage = normalizeImage(payload.coverImage)
+  recipe.cookTime = normalizeCookTime(payload.cookTime)
+  recipe.difficulty = normalizeDifficulty(payload.difficulty)
+  recipe.notes = String(payload.notes || '').trim()
+  recipe.updatedAt = now
+  if (!recipeId) mockState.recipes.push(recipe)
+  mockState.ingredients = mockState.ingredients.filter((item) => item.recipeId !== recipe.id)
+  mockState.steps = mockState.steps.filter((item) => item.recipeId !== recipe.id)
+  ingredients.forEach((item, index) => mockState.ingredients.push({ id: nextId(), recipeId: recipe.id, ...item, sortOrder: index }))
+  steps.forEach((item, index) => mockState.steps.push({ id: nextId(), recipeId: recipe.id, ...item, stepNumber: index + 1 }))
+  return recipeDetail(recipe.id)
+}
+
+function pickMockImage() {
+  return new Promise((resolve) => {
+    const input = document.createElement('input')
+    input.type = 'file'
+    input.accept = 'image/*'
+    input.style.display = 'none'
+    const finish = (result) => {
+      input.remove()
+      resolve(result)
+    }
+    input.addEventListener('change', () => {
+      const file = input.files?.[0]
+      if (!file) {
+        finish({ cancelled: true })
+        return
+      }
+      const reader = new FileReader()
+      reader.onload = () => finish({ fileName: reader.result, url: reader.result, cancelled: false })
+      reader.onerror = () => finish({ cancelled: true })
+      reader.readAsDataURL(file)
+    })
+    input.addEventListener('cancel', () => finish({ cancelled: true }), { once: true })
+    document.body.appendChild(input)
+    input.click()
+  })
 }
 
 function callMock(method, payload) {
@@ -57,10 +189,8 @@ function callMock(method, payload) {
     if (mockState.plans.some((item) => item.name === name)) throw new Error('方案名称已存在')
     const plan = { id: nextId(), name, lastOpenedAt: now, createdAt: now, updatedAt: now }
     mockState.plans.push(plan)
-    ;['未分类', '家常小炒', '汤羹煲仔', '烘焙甜点', '减脂轻食'].forEach((categoryName, index) => {
-      mockState.categories.push({ id: nextId(), planId: plan.id, name: categoryName, system: index === 0, sortOrder: index })
-    })
-    return plan
+    createDefaultCategories(plan.id)
+    return clone(plan)
   }
   if (method === 'selectPlan') {
     const plan = getMockPlan(payload.planId)
@@ -79,15 +209,22 @@ function callMock(method, payload) {
   }
   if (method === 'deletePlan') {
     if (mockState.plans.length <= 1) throw new Error('至少保留一个方案')
-    mockState.plans = mockState.plans.filter((item) => item.id !== payload.planId)
-    mockState.categories = mockState.categories.filter((item) => item.planId !== payload.planId)
-    mockState.recipes = mockState.recipes.filter((item) => item.planId !== payload.planId)
-    if (mockState.selectedPlanId === payload.planId) mockState.selectedPlanId = mockState.plans[0].id
+    const plan = getMockPlan(payload.planId)
+    const recipeIds = mockState.recipes.filter((item) => item.planId === plan.id).map((item) => item.id)
+    mockState.plans = mockState.plans.filter((item) => item.id !== plan.id)
+    mockState.categories = mockState.categories.filter((item) => item.planId !== plan.id)
+    mockState.recipes = mockState.recipes.filter((item) => item.planId !== plan.id)
+    mockState.ingredients = mockState.ingredients.filter((item) => !recipeIds.includes(item.recipeId))
+    mockState.steps = mockState.steps.filter((item) => !recipeIds.includes(item.recipeId))
+    if (mockState.selectedPlanId === plan.id) mockState.selectedPlanId = mockState.plans[0].id
     return mockBootstrap()
   }
   if (method === 'clearPlan') {
-    getMockPlan(payload.planId)
-    mockState.recipes = mockState.recipes.filter((item) => item.planId !== payload.planId)
+    const plan = getMockPlan(payload.planId)
+    const recipeIds = mockState.recipes.filter((item) => item.planId === plan.id).map((item) => item.id)
+    mockState.recipes = mockState.recipes.filter((item) => item.planId !== plan.id)
+    mockState.ingredients = mockState.ingredients.filter((item) => !recipeIds.includes(item.recipeId))
+    mockState.steps = mockState.steps.filter((item) => !recipeIds.includes(item.recipeId))
     return mockBootstrap()
   }
   if (method === 'createCategory') {
@@ -96,11 +233,10 @@ function callMock(method, payload) {
     if (mockState.categories.some((item) => item.planId === plan.id && item.name === name)) throw new Error('分类名称已存在')
     const category = { id: nextId(), planId: plan.id, name, system: false, sortOrder: mockState.categories.filter((item) => item.planId === plan.id).length }
     mockState.categories.push(category)
-    return category
+    return clone(category)
   }
   if (method === 'renameCategory') {
-    const category = mockState.categories.find((item) => item.id === payload.categoryId)
-    if (!category) throw new Error('分类不存在')
+    const category = getMockCategory(payload.categoryId)
     if (category.system) throw new Error('未分类不可重命名')
     const name = requiredText(payload.name, '分类名称')
     if (mockState.categories.some((item) => item.planId === category.planId && item.id !== category.id && item.name === name)) throw new Error('分类名称已存在')
@@ -108,8 +244,7 @@ function callMock(method, payload) {
     return mockBootstrap()
   }
   if (method === 'deleteCategory') {
-    const category = mockState.categories.find((item) => item.id === payload.categoryId)
-    if (!category) throw new Error('分类不存在')
+    const category = getMockCategory(payload.categoryId)
     if (category.system) throw new Error('未分类不可删除')
     const fallback = mockState.categories.find((item) => item.planId === category.planId && item.system)
     mockState.recipes.forEach((recipe) => {
@@ -118,6 +253,36 @@ function callMock(method, payload) {
     mockState.categories = mockState.categories.filter((item) => item.id !== category.id)
     return mockBootstrap()
   }
+  if (method === 'getPlanRecipeCount') {
+    getMockPlan(payload.planId)
+    return mockState.recipes.filter((recipe) => recipe.planId === Number(payload.planId)).length
+  }
+  if (method === 'getCategoryRecipeCount') {
+    getMockCategory(payload.categoryId)
+    return mockState.recipes.filter((recipe) => recipe.categoryId === Number(payload.categoryId)).length
+  }
+  if (method === 'getRecipeDetail') return recipeDetail(payload.recipeId)
+  if (method === 'saveRecipe') return saveMockRecipe(payload)
+  if (method === 'deleteRecipe') {
+    const recipe = getMockRecipe(payload.recipeId)
+    mockState.recipes = mockState.recipes.filter((item) => item.id !== recipe.id)
+    mockState.ingredients = mockState.ingredients.filter((item) => item.recipeId !== recipe.id)
+    mockState.steps = mockState.steps.filter((item) => item.recipeId !== recipe.id)
+    return mockBootstrap()
+  }
+  if (method === 'searchRecipes') {
+    const planId = Number(payload.planId)
+    const categoryId = Number(payload.categoryId || 0)
+    const keyword = String(payload.keyword || '').trim().toLowerCase()
+    return clone(mockState.recipes.filter((recipe) => {
+      if (recipe.planId !== planId || (categoryId > 0 && recipe.categoryId !== categoryId)) return false
+      if (!keyword) return true
+      const titleMatches = recipe.title.toLowerCase().includes(keyword)
+      const ingredientMatches = mockState.ingredients.some((item) => item.recipeId === recipe.id && item.name.toLowerCase().includes(keyword))
+      return titleMatches || ingredientMatches
+    }).sort((left, right) => right.updatedAt - left.updatedAt))
+  }
+  if (method === 'pickAndCompressImage') return pickMockImage()
   throw new Error(`暂不支持 ${method}`)
 }
 

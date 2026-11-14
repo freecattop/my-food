@@ -1,0 +1,313 @@
+<script setup>
+import { computed, onMounted, ref } from 'vue'
+import { showConfirmDialog, showFailToast, showSuccessToast, showToast } from 'vant'
+import { useRoute, useRouter } from 'vue-router'
+import { imageUrl } from '../utils/bridge'
+import { useAppStore } from '../stores/app'
+
+const route = useRoute()
+const router = useRouter()
+const store = useAppStore()
+const loading = ref(true)
+const deleting = ref(false)
+const detail = ref(null)
+const difficultyLabels = ['简单', '较易', '普通', '较难', '困难']
+
+const recipe = computed(() => detail.value?.recipe || null)
+const categoryName = computed(() => {
+  if (!recipe.value) return ''
+  return store.state.categories.find((category) => category.id === recipe.value.categoryId)?.name || '未分类'
+})
+const difficultyLabel = computed(() => difficultyLabels[(recipe.value?.difficulty || 3) - 1] || '普通')
+
+function formatTimer(seconds) {
+  const totalSeconds = Number(seconds) || 0
+  const hours = Math.floor(totalSeconds / 3600)
+  const minutes = Math.floor((totalSeconds % 3600) / 60)
+  const remainingSeconds = totalSeconds % 60
+  if (!hours && minutes && !remainingSeconds) {
+    return `预设 ${minutes} 分钟`
+  }
+  const parts = []
+  if (hours) parts.push(`${hours} 小时`)
+  if (minutes) parts.push(`${minutes} 分`)
+  if (remainingSeconds) parts.push(`${remainingSeconds} 秒`)
+  return `预设 ${parts.join(' ') || '0 秒'}`
+}
+
+async function load() {
+  loading.value = true
+  try {
+    if (!store.state.initialized) await store.refresh()
+    detail.value = await store.getRecipeDetail(Number(route.params.id))
+  } catch (error) {
+    showFailToast(error.message || '加载菜谱失败')
+    router.replace('/')
+  } finally {
+    loading.value = false
+  }
+}
+
+async function deleteRecipe() {
+  if (!recipe.value || deleting.value || detail.value.cooking) return
+  try {
+    await showConfirmDialog({ title: '删除菜谱', message: `将删除“${recipe.value.title}”及其食材、步骤和图片，此操作无法恢复。`, confirmButtonText: '删除' })
+    deleting.value = true
+    await store.deleteRecipe(recipe.value.id)
+    showSuccessToast('菜谱已删除')
+    router.replace('/')
+  } catch (error) {
+    if (error?.message) showFailToast(error.message)
+  } finally {
+    deleting.value = false
+  }
+}
+
+function startCooking() {
+  showToast('制作会话与倒计时将在下一阶段接入')
+}
+
+onMounted(load)
+</script>
+
+<template>
+  <section class="page recipe-detail-page">
+    <van-nav-bar title="菜谱详情" left-text="返回" left-arrow @click-left="router.back()" />
+    <van-loading v-if="loading" class="page-loading" vertical>正在加载菜谱</van-loading>
+    <template v-else-if="recipe">
+      <section class="hero-media">
+        <img v-if="recipe.coverImage" :src="imageUrl(recipe.coverImage)" :alt="recipe.title">
+        <div v-else class="cover-placeholder">
+          <van-icon name="photo-o" size="38" />
+          <span>蓝味食笺</span>
+        </div>
+      </section>
+
+      <section class="recipe-header">
+        <h1>{{ recipe.title }}</h1>
+        <div class="recipe-tags">
+          <span>{{ categoryName }}</span>
+          <span>{{ difficultyLabel }}</span>
+          <span v-if="recipe.cookTime">{{ recipe.cookTime }} 分钟</span>
+        </div>
+        <p v-if="recipe.notes" class="notes">{{ recipe.notes }}</p>
+      </section>
+
+      <section v-if="detail.ingredients.length" class="detail-section">
+        <h2>食材</h2>
+        <div class="ingredient-note">
+          <div v-for="ingredient in detail.ingredients" :key="ingredient.id" class="ingredient-line">
+            <span>{{ ingredient.name }}</span>
+            <i></i>
+            <span>{{ ingredient.amount || '适量' }}</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="detail-section steps-section">
+        <h2>步骤</h2>
+        <article v-for="step in detail.steps" :key="step.id" class="step-card">
+          <div class="step-number">{{ String(step.stepNumber).padStart(2, '0') }}</div>
+          <div class="step-content">
+            <p>{{ step.description }}</p>
+            <img v-if="step.stepImage" :src="imageUrl(step.stepImage)" :alt="`第${step.stepNumber}步图片`">
+            <span v-if="step.timerSeconds" class="timer-badge">{{ formatTimer(step.timerSeconds) }}</span>
+          </div>
+        </article>
+      </section>
+
+      <section v-if="detail.cooking" class="cooking-lock">正在制作中，暂不可编辑或删除。</section>
+    </template>
+
+    <footer v-if="recipe" class="recipe-actions safe-area-bottom">
+      <van-button block type="primary" @click="startCooking">开始制作</van-button>
+      <div class="secondary-actions">
+        <van-button plain type="primary" :disabled="detail.cooking" @click="router.push(`/recipe/${recipe.id}/edit`)">编辑</van-button>
+        <van-button plain type="danger" :loading="deleting" :disabled="detail.cooking" @click="deleteRecipe">删除</van-button>
+      </div>
+    </footer>
+  </section>
+</template>
+
+<style scoped>
+.recipe-detail-page {
+  padding-bottom: 148px;
+}
+
+.hero-media {
+  height: 230px;
+  background: linear-gradient(145deg, #eef3f5, #dce8eb);
+}
+
+.hero-media img,
+.cover-placeholder {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.cover-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--brand-color);
+  font-size: 14px;
+}
+
+.recipe-header,
+.detail-section {
+  margin: 16px 20px;
+}
+
+.recipe-header {
+  margin-top: -18px;
+  position: relative;
+  padding: 20px;
+  border: 1px solid var(--hairline-border);
+  border-radius: 14px;
+  background: var(--card-background);
+  box-shadow: var(--card-shadow);
+}
+
+.recipe-header h1 {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 24px;
+  line-height: 34px;
+}
+
+.recipe-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.recipe-tags span,
+.timer-badge {
+  padding: 4px 8px;
+  border-radius: 12px;
+  background: var(--wood-soft);
+  color: #9a714c;
+  font-size: 12px;
+}
+
+.notes {
+  margin: 14px 0 0;
+  color: var(--text-secondary);
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+
+.detail-section h2 {
+  margin: 0 0 9px;
+  color: var(--text-primary);
+  font-size: 18px;
+}
+
+.ingredient-note {
+  padding: 6px 14px;
+  border: 1px solid #ebe3d8;
+  border-radius: 14px;
+  background: #f5f2ec;
+}
+
+.ingredient-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-height: 40px;
+  color: var(--text-primary);
+  font-size: 14px;
+}
+
+.ingredient-line i {
+  min-width: 16px;
+  flex: 1;
+  border-bottom: 1px dashed #cfc5b7;
+}
+
+.ingredient-line span:last-child {
+  color: var(--text-secondary);
+}
+
+.step-card {
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr);
+  gap: 12px;
+  margin-bottom: 14px;
+  padding: 14px;
+  border: 1px solid var(--hairline-border);
+  border-radius: 14px;
+  background: var(--card-background);
+  box-shadow: var(--card-shadow);
+}
+
+.step-number {
+  display: flex;
+  width: 38px;
+  height: 32px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  background: var(--brand-color);
+  color: #ffffff;
+  font-weight: 700;
+}
+
+.step-content p {
+  margin: 4px 0 11px;
+  color: var(--text-primary);
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+
+.step-content img {
+  display: block;
+  width: 100%;
+  max-height: 260px;
+  margin-bottom: 8px;
+  border-radius: 10px;
+  object-fit: cover;
+}
+
+.cooking-lock {
+  margin: 16px;
+  padding: 12px;
+  border: 1px solid #d6e2e6;
+  border-radius: 12px;
+  background: var(--brand-soft);
+  color: var(--brand-color);
+  font-size: 14px;
+}
+
+.recipe-actions {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 2;
+  padding: 12px 20px 0;
+  border-top: 1px solid var(--hairline-border);
+  background: var(--card-background);
+}
+
+.secondary-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.recipe-actions :deep(.van-button) {
+  min-height: 42px;
+  border-radius: 21px;
+}
+
+.recipe-actions :deep(.van-button--primary) {
+  background: var(--brand-color);
+  border-color: var(--brand-color);
+}
+</style>

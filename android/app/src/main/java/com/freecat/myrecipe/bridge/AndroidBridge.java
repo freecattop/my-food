@@ -1,9 +1,11 @@
 package com.freecat.myrecipe.bridge;
 
+import android.net.Uri;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 
 import com.freecat.myrecipe.data.PlanRepository;
+import com.freecat.myrecipe.data.RecipeRepository;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -14,12 +16,17 @@ import java.util.concurrent.Executors;
 public class AndroidBridge {
     private final WebView webView;
     private final PlanRepository repository;
+    private final RecipeRepository recipeRepository;
+    private final ImagePicker imagePicker;
     private final Gson gson;
     private final ExecutorService executor;
 
-    public AndroidBridge(WebView webView, PlanRepository repository) {
+    public AndroidBridge(WebView webView, PlanRepository repository,
+                         RecipeRepository recipeRepository, ImagePicker imagePicker) {
         this.webView = webView;
         this.repository = repository;
+        this.recipeRepository = recipeRepository;
+        this.imagePicker = imagePicker;
         this.gson = new Gson();
         this.executor = Executors.newSingleThreadExecutor();
     }
@@ -120,6 +127,98 @@ public class AndroidBridge {
         });
     }
 
+    @JavascriptInterface
+    public void getPlanRecipeCount(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                return repository.getPlanRecipeCount(requiredLong(requestJson, "planId"));
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void getCategoryRecipeCount(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                return repository.getCategoryRecipeCount(requiredLong(requestJson, "categoryId"));
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void getRecipeDetail(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                return recipeRepository.getRecipeDetail(requiredLong(requestJson, "recipeId"));
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void saveRecipe(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                RecipeRepository.SaveRecipeRequest request;
+                try {
+                    request = gson.fromJson(requestJson, RecipeRepository.SaveRecipeRequest.class);
+                } catch (Exception exception) {
+                    throw new IllegalArgumentException("菜谱数据无效");
+                }
+                return recipeRepository.saveRecipe(request);
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void deleteRecipe(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                recipeRepository.deleteRecipe(requiredLong(requestJson, "recipeId"));
+                return repository.getBootstrapState();
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void searchRecipes(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                return recipeRepository.searchRecipes(
+                        requiredLong(requestJson, "planId"),
+                        optionalLong(requestJson, "categoryId"),
+                        optionalString(requestJson, "keyword"));
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void pickAndCompressImage(String ignoredRequestJson, String callbackId) {
+        imagePicker.pick(callbackId);
+    }
+
+    public void completeImageSelection(final String callbackId, final Uri uri, final String failureMessage) {
+        if (failureMessage != null) {
+            deliver(callbackId, false, failureMessage);
+            return;
+        }
+        if (uri == null) {
+            deliver(callbackId, true, ImagePickResult.cancelled());
+            return;
+        }
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                return new com.freecat.myrecipe.util.ImageStorageHelper(webView.getContext()).store(uri);
+            }
+        });
+    }
+
     public void close() {
         executor.shutdownNow();
     }
@@ -175,7 +274,37 @@ public class AndroidBridge {
         return request.get(key).getAsLong();
     }
 
+    private long optionalLong(String requestJson, String key) {
+        JsonObject request = request(requestJson);
+        if (!request.has(key) || request.get(key).isJsonNull()) {
+            return 0L;
+        }
+        return request.get(key).getAsLong();
+    }
+
+    private String optionalString(String requestJson, String key) {
+        JsonObject request = request(requestJson);
+        if (!request.has(key) || request.get(key).isJsonNull()) {
+            return "";
+        }
+        return request.get(key).getAsString();
+    }
+
     private interface BridgeWork {
-        Object run();
+        Object run() throws Exception;
+    }
+
+    public interface ImagePicker {
+        void pick(String callbackId);
+    }
+
+    public static class ImagePickResult {
+        public boolean cancelled;
+
+        public static ImagePickResult cancelled() {
+            ImagePickResult result = new ImagePickResult();
+            result.cancelled = true;
+            return result;
+        }
     }
 }

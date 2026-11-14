@@ -1,11 +1,13 @@
-﻿
+
 ===== D:\work\codex_data\my\my-food\android\app\src\main\java\com\freecat\myrecipe\bridge\AndroidBridge.java =====
 package com.freecat.myrecipe.bridge;
 
+import android.net.Uri;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 
 import com.freecat.myrecipe.data.PlanRepository;
+import com.freecat.myrecipe.data.RecipeRepository;
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -16,12 +18,17 @@ import java.util.concurrent.Executors;
 public class AndroidBridge {
     private final WebView webView;
     private final PlanRepository repository;
+    private final RecipeRepository recipeRepository;
+    private final ImagePicker imagePicker;
     private final Gson gson;
     private final ExecutorService executor;
 
-    public AndroidBridge(WebView webView, PlanRepository repository) {
+    public AndroidBridge(WebView webView, PlanRepository repository,
+                         RecipeRepository recipeRepository, ImagePicker imagePicker) {
         this.webView = webView;
         this.repository = repository;
+        this.recipeRepository = recipeRepository;
+        this.imagePicker = imagePicker;
         this.gson = new Gson();
         this.executor = Executors.newSingleThreadExecutor();
     }
@@ -122,6 +129,98 @@ public class AndroidBridge {
         });
     }
 
+    @JavascriptInterface
+    public void getPlanRecipeCount(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                return repository.getPlanRecipeCount(requiredLong(requestJson, "planId"));
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void getCategoryRecipeCount(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                return repository.getCategoryRecipeCount(requiredLong(requestJson, "categoryId"));
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void getRecipeDetail(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                return recipeRepository.getRecipeDetail(requiredLong(requestJson, "recipeId"));
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void saveRecipe(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                RecipeRepository.SaveRecipeRequest request;
+                try {
+                    request = gson.fromJson(requestJson, RecipeRepository.SaveRecipeRequest.class);
+                } catch (Exception exception) {
+                    throw new IllegalArgumentException("菜谱数据无效");
+                }
+                return recipeRepository.saveRecipe(request);
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void deleteRecipe(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                recipeRepository.deleteRecipe(requiredLong(requestJson, "recipeId"));
+                return repository.getBootstrapState();
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void searchRecipes(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                return recipeRepository.searchRecipes(
+                        requiredLong(requestJson, "planId"),
+                        optionalLong(requestJson, "categoryId"),
+                        optionalString(requestJson, "keyword"));
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void pickAndCompressImage(String ignoredRequestJson, String callbackId) {
+        imagePicker.pick(callbackId);
+    }
+
+    public void completeImageSelection(final String callbackId, final Uri uri, final String failureMessage) {
+        if (failureMessage != null) {
+            deliver(callbackId, false, failureMessage);
+            return;
+        }
+        if (uri == null) {
+            deliver(callbackId, true, ImagePickResult.cancelled());
+            return;
+        }
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                return new com.freecat.myrecipe.util.ImageStorageHelper(webView.getContext()).store(uri);
+            }
+        });
+    }
+
     public void close() {
         executor.shutdownNow();
     }
@@ -133,7 +232,7 @@ public class AndroidBridge {
                 try {
                     deliver(callbackId, true, work.run());
                 } catch (Exception exception) {
-                    deliver(callbackId, false, exception.getMessage() == null ? "鎿嶄綔澶辫触" : exception.getMessage());
+                    deliver(callbackId, false, exception.getMessage() == null ? "操作失败" : exception.getMessage());
                 }
             }
         });
@@ -157,14 +256,14 @@ public class AndroidBridge {
         try {
             return JsonParser.parseString(requestJson).getAsJsonObject();
         } catch (Exception exception) {
-            throw new IllegalArgumentException("璇锋眰鍙傛暟鏃犳晥");
+            throw new IllegalArgumentException("请求参数无效");
         }
     }
 
     private String requiredString(String requestJson, String key) {
         JsonObject request = request(requestJson);
         if (!request.has(key) || request.get(key).isJsonNull()) {
-            throw new IllegalArgumentException("缂哄皯" + key);
+            throw new IllegalArgumentException("缺少" + key);
         }
         return request.get(key).getAsString();
     }
@@ -172,13 +271,43 @@ public class AndroidBridge {
     private long requiredLong(String requestJson, String key) {
         JsonObject request = request(requestJson);
         if (!request.has(key) || request.get(key).isJsonNull()) {
-            throw new IllegalArgumentException("缂哄皯" + key);
+            throw new IllegalArgumentException("缺少" + key);
         }
         return request.get(key).getAsLong();
     }
 
+    private long optionalLong(String requestJson, String key) {
+        JsonObject request = request(requestJson);
+        if (!request.has(key) || request.get(key).isJsonNull()) {
+            return 0L;
+        }
+        return request.get(key).getAsLong();
+    }
+
+    private String optionalString(String requestJson, String key) {
+        JsonObject request = request(requestJson);
+        if (!request.has(key) || request.get(key).isJsonNull()) {
+            return "";
+        }
+        return request.get(key).getAsString();
+    }
+
     private interface BridgeWork {
-        Object run();
+        Object run() throws Exception;
+    }
+
+    public interface ImagePicker {
+        void pick(String callbackId);
+    }
+
+    public static class ImagePickResult {
+        public boolean cancelled;
+
+        public static ImagePickResult cancelled() {
+            ImagePickResult result = new ImagePickResult();
+            result.cancelled = true;
+            return result;
+        }
     }
 }
 
@@ -196,26 +325,33 @@ import com.freecat.myrecipe.db.entity.Category;
 import com.freecat.myrecipe.db.entity.Plan;
 import com.freecat.myrecipe.db.entity.Recipe;
 
+import java.io.File;
+import java.io.IOException;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 public class PlanRepository {
-    public static final String UNCATEGORIZED_NAME = "鏈垎绫?;
+    public static final String UNCATEGORIZED_NAME = "未分类";
     private static final String PREFERENCES = "blue_flavor_recipe";
     private static final String SELECTED_PLAN_ID = "selected_plan_id";
     private static final String[] DEFAULT_CATEGORY_NAMES = {
-            UNCATEGORIZED_NAME, "瀹跺父灏忕倰", "姹ょ竟鐓蹭粩", "鐑樼剻鐢滅偣", "鍑忚剛杞婚"
+            UNCATEGORIZED_NAME, "家常小炒", "汤羹煲仔", "烘焙甜点", "减脂轻食"
     };
 
     private final AppDatabase database;
     private final SharedPreferences preferences;
+    private final File imagesDir;
 
     public PlanRepository(Context context) {
         database = AppDatabase.getInstance(context);
         preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE);
+        imagesDir = new File(context.getApplicationContext().getFilesDir(), "images");
     }
 
     public BootstrapState getBootstrapState() {
         ensureInitialPlan();
+        cleanOrphanImages();
         long selectedPlanId = getSelectedPlanId();
         List<Plan> plans = database.planDao().list();
         Plan selectedPlan = database.planDao().findById(selectedPlanId);
@@ -234,10 +370,10 @@ public class PlanRepository {
     }
 
     public Plan createPlan(String name) {
-        final String normalizedName = requiredText(name, 30, "鏂规鍚嶇О");
+        final String normalizedName = requiredText(name, 30, "方案名称");
         return database.runInTransaction(() -> {
             if (database.planDao().findByName(normalizedName) != null) {
-                throw new IllegalArgumentException("鏂规鍚嶇О宸插瓨鍦?);
+                throw new IllegalArgumentException("方案名称已存在");
             }
             long now = System.currentTimeMillis();
             Plan plan = new Plan();
@@ -252,12 +388,12 @@ public class PlanRepository {
     }
 
     public void renamePlan(long planId, String name) {
-        final String normalizedName = requiredText(name, 30, "鏂规鍚嶇О");
+        final String normalizedName = requiredText(name, 30, "方案名称");
         database.runInTransaction(() -> {
             Plan plan = requiredPlan(planId);
             Plan sameNamePlan = database.planDao().findByName(normalizedName);
             if (sameNamePlan != null && sameNamePlan.id != plan.id) {
-                throw new IllegalArgumentException("鏂规鍚嶇О宸插瓨鍦?);
+                throw new IllegalArgumentException("方案名称已存在");
             }
             plan.name = normalizedName;
             plan.updatedAt = System.currentTimeMillis();
@@ -273,9 +409,10 @@ public class PlanRepository {
     }
 
     public void deletePlan(long planId) {
+        Set<String> imageFileNames = collectPlanImageFileNames(planId);
         database.runInTransaction(() -> {
             if (database.planDao().count() <= 1) {
-                throw new IllegalArgumentException("鑷冲皯淇濈暀涓€涓柟妗?);
+                throw new IllegalArgumentException("至少保留一个方案");
             }
             Plan plan = requiredPlan(planId);
             database.planDao().delete(plan);
@@ -286,21 +423,24 @@ public class PlanRepository {
                 }
             }
         });
+        deleteImageFiles(imageFileNames);
     }
 
     public void clearPlan(long planId) {
+        Set<String> imageFileNames = collectPlanImageFileNames(planId);
         database.runInTransaction(() -> {
             requiredPlan(planId);
             database.recipeDao().deleteByPlan(planId);
         });
+        deleteImageFiles(imageFileNames);
     }
 
     public Category createCategory(long planId, String name) {
-        final String normalizedName = requiredText(name, 30, "鍒嗙被鍚嶇О");
+        final String normalizedName = requiredText(name, 30, "分类名称");
         return database.runInTransaction(() -> {
             requiredPlan(planId);
             if (database.categoryDao().findByName(planId, normalizedName) != null) {
-                throw new IllegalArgumentException("鍒嗙被鍚嶇О宸插瓨鍦?);
+                throw new IllegalArgumentException("分类名称已存在");
             }
             Category category = new Category();
             category.planId = planId;
@@ -313,15 +453,15 @@ public class PlanRepository {
     }
 
     public void renameCategory(long categoryId, String name) {
-        final String normalizedName = requiredText(name, 30, "鍒嗙被鍚嶇О");
+        final String normalizedName = requiredText(name, 30, "分类名称");
         database.runInTransaction(() -> {
             Category category = requiredCategory(categoryId);
             if (category.system) {
-                throw new IllegalArgumentException("鏈垎绫讳笉鍙噸鍛藉悕");
+                throw new IllegalArgumentException("未分类不可重命名");
             }
             Category sameNameCategory = database.categoryDao().findByName(category.planId, normalizedName);
             if (sameNameCategory != null && sameNameCategory.id != category.id) {
-                throw new IllegalArgumentException("鍒嗙被鍚嶇О宸插瓨鍦?);
+                throw new IllegalArgumentException("分类名称已存在");
             }
             category.name = normalizedName;
             database.categoryDao().update(category);
@@ -332,11 +472,11 @@ public class PlanRepository {
         database.runInTransaction(() -> {
             Category category = requiredCategory(categoryId);
             if (category.system) {
-                throw new IllegalArgumentException("鏈垎绫讳笉鍙垹闄?);
+                throw new IllegalArgumentException("未分类不可删除");
             }
             Category uncategorized = database.categoryDao().findSystemCategory(category.planId);
             if (uncategorized == null) {
-                throw new IllegalStateException("鏈壘鍒版湭鍒嗙被");
+                throw new IllegalStateException("未找到未分类");
             }
             database.recipeDao().moveCategoryRecipes(category.id, uncategorized.id, System.currentTimeMillis());
             database.categoryDao().delete(category);
@@ -355,7 +495,7 @@ public class PlanRepository {
 
     private void ensureInitialPlan() {
         if (database.planDao().count() == 0) {
-            Plan initialPlan = createPlan("鏂规涓€");
+            Plan initialPlan = createPlan("方案一");
             preferences.edit().putLong(SELECTED_PLAN_ID, initialPlan.id).apply();
         }
     }
@@ -378,7 +518,7 @@ public class PlanRepository {
     private Plan requiredPlan(long planId) {
         Plan plan = database.planDao().findById(planId);
         if (plan == null) {
-            throw new IllegalArgumentException("鏂规涓嶅瓨鍦?);
+            throw new IllegalArgumentException("方案不存在");
         }
         return plan;
     }
@@ -386,18 +526,80 @@ public class PlanRepository {
     private Category requiredCategory(long categoryId) {
         Category category = database.categoryDao().findById(categoryId);
         if (category == null) {
-            throw new IllegalArgumentException("鍒嗙被涓嶅瓨鍦?);
+            throw new IllegalArgumentException("分类不存在");
         }
         return category;
+    }
+
+    private Set<String> collectPlanImageFileNames(long planId) {
+        Set<String> imageFileNames = new HashSet<>();
+        imageFileNames.addAll(database.recipeDao().listCoverImageNamesByPlan(planId));
+        imageFileNames.addAll(database.recipeStepDao().listStepImageNamesByPlan(planId));
+        return imageFileNames;
+    }
+
+    private void cleanOrphanImages() {
+        File[] imageFiles = imagesDir.listFiles();
+        if (imageFiles == null) {
+            return;
+        }
+        Set<String> referencedImageFileNames = new HashSet<>();
+        referencedImageFileNames.addAll(database.recipeDao().listAllCoverImageNames());
+        referencedImageFileNames.addAll(database.recipeStepDao().listAllStepImageNames());
+        try {
+            File canonicalImagesDir = imagesDir.getCanonicalFile();
+            for (File imageFile : imageFiles) {
+                String fileName = imageFile.getName();
+                if (!imageFile.isFile() || fileName.endsWith(".tmp") || !isSafeImageFileName(fileName)) {
+                    continue;
+                }
+                File canonicalImageFile = imageFile.getCanonicalFile();
+                if (canonicalImagesDir.equals(canonicalImageFile.getParentFile())
+                        && !referencedImageFileNames.contains(fileName)) {
+                    canonicalImageFile.delete();
+                }
+            }
+        } catch (IOException ignored) {
+            // 目录解析失败时不删除任何文件。
+        }
+    }
+
+    private void deleteImageFiles(Set<String> imageFileNames) {
+        for (String imageFileName : imageFileNames) {
+            if (!isSafeImageFileName(imageFileName)) {
+                continue;
+            }
+            try {
+                File canonicalImagesDir = imagesDir.getCanonicalFile();
+                File imageFile = new File(canonicalImagesDir, imageFileName).getCanonicalFile();
+                if (canonicalImagesDir.equals(imageFile.getParentFile())) {
+                    imageFile.delete();
+                }
+            } catch (IOException ignored) {
+                // 图片文件清理失败不应影响已完成的数据删除。
+            }
+        }
+    }
+
+    private boolean isSafeImageFileName(String imageFileName) {
+        return imageFileName != null
+                && imageFileName.equals(imageFileName.trim())
+                && imageFileName.length() > 0
+                && !imageFileName.equals(".")
+                && !imageFileName.equals("..")
+                && !imageFileName.contains("..")
+                && !imageFileName.contains("/")
+                && !imageFileName.contains("\\")
+                && !imageFileName.contains(File.separator);
     }
 
     private String requiredText(String value, int maxLength, String fieldName) {
         String normalizedValue = value == null ? "" : value.trim();
         if (normalizedValue.length() == 0) {
-            throw new IllegalArgumentException(fieldName + "涓嶈兘涓虹┖");
+            throw new IllegalArgumentException(fieldName + "不能为空");
         }
         if (normalizedValue.length() > maxLength) {
-            throw new IllegalArgumentException(fieldName + "涓嶈兘瓒呰繃" + maxLength + "瀛?);
+            throw new IllegalArgumentException(fieldName + "不能超过" + maxLength + "字");
         }
         return normalizedValue;
     }
@@ -409,6 +611,367 @@ public class PlanRepository {
         public List<Recipe> recipes;
     }
 }
+
+
+===== D:\work\codex_data\my\my-food\android\app\src\main\java\com\freecat\myrecipe\data\RecipeRepository.java =====
+package com.freecat.myrecipe.data;
+
+import android.content.Context;
+
+import com.freecat.myrecipe.db.AppDatabase;
+import com.freecat.myrecipe.db.entity.Category;
+import com.freecat.myrecipe.db.entity.Ingredient;
+import com.freecat.myrecipe.db.entity.Plan;
+import com.freecat.myrecipe.db.entity.Recipe;
+import com.freecat.myrecipe.db.entity.RecipeStep;
+
+import java.io.File;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+public class RecipeRepository {
+    private static final int DEFAULT_DIFFICULTY = 3;
+    private static final int MAX_TITLE_LENGTH = 60;
+    private static final int MAX_STEP_DESCRIPTION_LENGTH = 1000;
+    private static final int MAX_COOK_TIME_MINUTES = 1440;
+    private static final int MAX_TIMER_SECONDS = 86400;
+
+    private final AppDatabase database;
+    private final File imagesDir;
+
+    public RecipeRepository(Context context) {
+        database = AppDatabase.getInstance(context);
+        imagesDir = new File(context.getApplicationContext().getFilesDir(), "images");
+    }
+
+    public RecipeDetail getRecipeDetail(long recipeId) {
+        Recipe recipe = requiredRecipe(recipeId);
+        RecipeDetail detail = new RecipeDetail();
+        detail.recipe = recipe;
+        detail.ingredients = database.ingredientDao().listByRecipe(recipeId);
+        detail.steps = database.recipeStepDao().listByRecipe(recipeId);
+        detail.cooking = database.cookingSessionDao().isRecipeInActiveSession(recipeId);
+        return detail;
+    }
+
+    public RecipeDetail saveRecipe(SaveRecipeRequest request) {
+        if (request == null) {
+            throw new IllegalArgumentException("菜谱数据无效");
+        }
+        final String title = requiredText(request.title, MAX_TITLE_LENGTH, "菜谱名称");
+        final String coverImage = normalizeImageFileName(request.coverImage);
+        final Integer cookTime = normalizeCookTime(request.cookTime);
+        final int difficulty = normalizeDifficulty(request.difficulty);
+        final String notes = request.notes == null ? "" : request.notes.trim();
+        final List<SaveIngredient> ingredients = normalizeIngredients(request.ingredients);
+        final List<SaveStep> steps = normalizeSteps(request.steps);
+        final long recipeId = request.id;
+        final Set<String> oldImageFileNames = recipeId > 0
+                ? collectRecipeImageFileNames(recipeId)
+                : new HashSet<String>();
+
+        long savedRecipeId = database.runInTransaction(() -> {
+            Plan plan = requiredPlan(request.planId);
+            Category category = resolveCategory(plan.id, request.categoryId);
+            Recipe recipe;
+            if (recipeId > 0) {
+                recipe = requiredRecipe(recipeId);
+                if (recipe.planId != plan.id) {
+                    throw new IllegalArgumentException("不能将菜谱移动到其他方案");
+                }
+                ensureNotCooking(recipe.id);
+            } else {
+                recipe = new Recipe();
+                recipe.planId = plan.id;
+            }
+
+            recipe.categoryId = category.id;
+            recipe.title = title;
+            recipe.coverImage = coverImage;
+            recipe.cookTime = cookTime;
+            recipe.difficulty = difficulty;
+            recipe.notes = notes;
+            recipe.updatedAt = System.currentTimeMillis();
+            if (recipeId > 0) {
+                database.recipeDao().update(recipe);
+                database.ingredientDao().deleteByRecipe(recipe.id);
+                database.recipeStepDao().deleteByRecipe(recipe.id);
+            } else {
+                recipe.id = database.recipeDao().insert(recipe);
+            }
+
+            insertIngredients(recipe.id, ingredients);
+            insertSteps(recipe.id, steps);
+            return recipe.id;
+        });
+
+        deleteUnreferencedImages(oldImageFileNames);
+        return getRecipeDetail(savedRecipeId);
+    }
+
+    public void deleteRecipe(long recipeId) {
+        Set<String> imageFileNames = collectRecipeImageFileNames(recipeId);
+        database.runInTransaction(() -> {
+            Recipe recipe = requiredRecipe(recipeId);
+            ensureNotCooking(recipe.id);
+            database.recipeDao().delete(recipe);
+        });
+        deleteUnreferencedImages(imageFileNames);
+    }
+
+    public List<Recipe> searchRecipes(long planId, long categoryId, String keyword) {
+        requiredPlan(planId);
+        if (categoryId > 0) {
+            Category category = requiredCategory(categoryId);
+            if (category.planId != planId) {
+                throw new IllegalArgumentException("分类不属于当前方案");
+            }
+        }
+        return database.recipeDao().searchByPlan(planId, Math.max(categoryId, 0L), normalizeKeyword(keyword));
+    }
+
+    private void insertIngredients(long recipeId, List<SaveIngredient> items) {
+        List<Ingredient> ingredients = new ArrayList<>();
+        for (int i = 0; i < items.size(); i++) {
+            SaveIngredient item = items.get(i);
+            Ingredient ingredient = new Ingredient();
+            ingredient.recipeId = recipeId;
+            ingredient.name = item.name;
+            ingredient.amount = item.amount;
+            ingredient.sortOrder = i;
+            ingredients.add(ingredient);
+        }
+        if (!ingredients.isEmpty()) {
+            database.ingredientDao().insertAll(ingredients);
+        }
+    }
+
+    private void insertSteps(long recipeId, List<SaveStep> items) {
+        List<RecipeStep> steps = new ArrayList<>();
+        for (int i = 0; i < items.size(); i++) {
+            SaveStep item = items.get(i);
+            RecipeStep step = new RecipeStep();
+            step.recipeId = recipeId;
+            step.stepNumber = i + 1;
+            step.description = item.description;
+            step.stepImage = item.stepImage;
+            step.timerSeconds = item.timerSeconds == null ? 0 : item.timerSeconds;
+            steps.add(step);
+        }
+        database.recipeStepDao().insertAll(steps);
+    }
+
+    private Category resolveCategory(long planId, long categoryId) {
+        if (categoryId > 0) {
+            Category category = requiredCategory(categoryId);
+            if (category.planId != planId) {
+                throw new IllegalArgumentException("分类不属于当前方案");
+            }
+            return category;
+        }
+        Category uncategorized = database.categoryDao().findSystemCategory(planId);
+        if (uncategorized == null) {
+            throw new IllegalStateException("未找到未分类");
+        }
+        return uncategorized;
+    }
+
+    private List<SaveIngredient> normalizeIngredients(List<SaveIngredient> requestedIngredients) {
+        List<SaveIngredient> ingredients = new ArrayList<>();
+        if (requestedIngredients == null) {
+            return ingredients;
+        }
+        for (SaveIngredient requested : requestedIngredients) {
+            if (requested == null) {
+                continue;
+            }
+            String name = requested.name == null ? "" : requested.name.trim();
+            if (name.length() == 0) {
+                continue;
+            }
+            SaveIngredient ingredient = new SaveIngredient();
+            ingredient.name = name;
+            ingredient.amount = requested.amount == null ? "" : requested.amount.trim();
+            ingredients.add(ingredient);
+        }
+        return ingredients;
+    }
+
+    private List<SaveStep> normalizeSteps(List<SaveStep> requestedSteps) {
+        if (requestedSteps == null || requestedSteps.isEmpty()) {
+            throw new IllegalArgumentException("至少保留一个步骤");
+        }
+        List<SaveStep> steps = new ArrayList<>();
+        for (SaveStep requested : requestedSteps) {
+            if (requested == null) {
+                throw new IllegalArgumentException("步骤数据无效");
+            }
+            SaveStep step = new SaveStep();
+            step.description = requiredText(requested.description, MAX_STEP_DESCRIPTION_LENGTH, "步骤描述");
+            step.stepImage = normalizeImageFileName(requested.stepImage);
+            if (requested.timerSeconds != null && requested.timerSeconds != 0) {
+                if (requested.timerSeconds < 1 || requested.timerSeconds > MAX_TIMER_SECONDS) {
+                    throw new IllegalArgumentException("步骤计时需在1秒至24小时之间");
+                }
+                step.timerSeconds = requested.timerSeconds;
+            }
+            steps.add(step);
+        }
+        return steps;
+    }
+
+    private Integer normalizeCookTime(Integer cookTime) {
+        if (cookTime == null || cookTime == 0) {
+            return null;
+        }
+        if (cookTime < 1 || cookTime > MAX_COOK_TIME_MINUTES) {
+            throw new IllegalArgumentException("用时需在1至1440分钟之间");
+        }
+        return cookTime;
+    }
+
+    private int normalizeDifficulty(int difficulty) {
+        int normalizedDifficulty = difficulty == 0 ? DEFAULT_DIFFICULTY : difficulty;
+        if (normalizedDifficulty < 1 || normalizedDifficulty > 5) {
+            throw new IllegalArgumentException("难度值无效");
+        }
+        return normalizedDifficulty;
+    }
+
+    private String normalizeImageFileName(String imageFileName) {
+        if (imageFileName == null || imageFileName.length() == 0) {
+            return null;
+        }
+        if (!isSafeImageFileName(imageFileName)) {
+            throw new IllegalArgumentException("图片文件名无效");
+        }
+        return imageFileName;
+    }
+
+    private String normalizeKeyword(String keyword) {
+        return keyword == null ? "" : keyword.trim();
+    }
+
+    private Set<String> collectRecipeImageFileNames(long recipeId) {
+        Set<String> imageFileNames = new HashSet<>();
+        Recipe recipe = requiredRecipe(recipeId);
+        if (recipe.coverImage != null) {
+            imageFileNames.add(recipe.coverImage);
+        }
+        imageFileNames.addAll(database.recipeStepDao().listStepImageNamesByRecipe(recipeId));
+        return imageFileNames;
+    }
+
+    private void deleteUnreferencedImages(Set<String> imageFileNames) {
+        for (String imageFileName : imageFileNames) {
+            if (!isSafeImageFileName(imageFileName) || isImageReferenced(imageFileName)) {
+                continue;
+            }
+            try {
+                File canonicalImagesDir = imagesDir.getCanonicalFile();
+                File imageFile = new File(canonicalImagesDir, imageFileName).getCanonicalFile();
+                if (canonicalImagesDir.equals(imageFile.getParentFile())) {
+                    imageFile.delete();
+                }
+            } catch (IOException ignored) {
+                // 图片删除失败不应影响已完成的数据库事务。
+            }
+        }
+    }
+
+    private boolean isImageReferenced(String imageFileName) {
+        return database.recipeDao().countByCoverImage(imageFileName) > 0
+                || database.recipeStepDao().countByStepImage(imageFileName) > 0;
+    }
+
+    private boolean isSafeImageFileName(String imageFileName) {
+        return imageFileName != null
+                && imageFileName.equals(imageFileName.trim())
+                && imageFileName.length() > 0
+                && !imageFileName.equals(".")
+                && !imageFileName.equals("..")
+                && !imageFileName.contains("..")
+                && !imageFileName.contains("/")
+                && !imageFileName.contains("\\")
+                && !imageFileName.contains(File.separator);
+    }
+
+    private void ensureNotCooking(long recipeId) {
+        if (database.cookingSessionDao().isRecipeInActiveSession(recipeId)) {
+            throw new IllegalStateException("正在制作的菜谱不可编辑或删除");
+        }
+    }
+
+    private Plan requiredPlan(long planId) {
+        Plan plan = database.planDao().findById(planId);
+        if (plan == null) {
+            throw new IllegalArgumentException("方案不存在");
+        }
+        return plan;
+    }
+
+    private Recipe requiredRecipe(long recipeId) {
+        Recipe recipe = database.recipeDao().findById(recipeId);
+        if (recipe == null) {
+            throw new IllegalArgumentException("菜谱不存在");
+        }
+        return recipe;
+    }
+
+    private Category requiredCategory(long categoryId) {
+        Category category = database.categoryDao().findById(categoryId);
+        if (category == null) {
+            throw new IllegalArgumentException("分类不存在");
+        }
+        return category;
+    }
+
+    private String requiredText(String value, int maxLength, String fieldName) {
+        String normalizedValue = value == null ? "" : value.trim();
+        if (normalizedValue.length() == 0) {
+            throw new IllegalArgumentException(fieldName + "不能为空");
+        }
+        if (normalizedValue.length() > maxLength) {
+            throw new IllegalArgumentException(fieldName + "不能超过" + maxLength + "字");
+        }
+        return normalizedValue;
+    }
+
+    public static class RecipeDetail {
+        public Recipe recipe;
+        public List<Ingredient> ingredients;
+        public List<RecipeStep> steps;
+        public boolean cooking;
+    }
+
+    public static class SaveRecipeRequest {
+        public long id;
+        public long planId;
+        public long categoryId;
+        public String title;
+        public String coverImage;
+        public Integer cookTime;
+        public int difficulty;
+        public String notes;
+        public List<SaveIngredient> ingredients;
+        public List<SaveStep> steps;
+    }
+
+    public static class SaveIngredient {
+        public String name;
+        public String amount;
+    }
+
+    public static class SaveStep {
+        public String description;
+        public String stepImage;
+        public Integer timerSeconds;
+    }
+}
+
 
 ===== D:\work\codex_data\my\my-food\android\app\src\main\java\com\freecat\myrecipe\db\dao\CategoryDao.java =====
 package com.freecat.myrecipe.db.dao;
@@ -449,6 +1012,48 @@ public interface CategoryDao {
     @Query("SELECT COUNT(*) FROM categories WHERE planId = :planId")
     int countByPlan(long planId);
 }
+
+===== D:\work\codex_data\my\my-food\android\app\src\main\java\com\freecat\myrecipe\db\dao\CookingSessionDao.java =====
+package com.freecat.myrecipe.db.dao;
+
+import androidx.room.Dao;
+import androidx.room.Query;
+
+import com.freecat.myrecipe.db.entity.CookingSession;
+
+@Dao
+public interface CookingSessionDao {
+    @Query("SELECT * FROM cooking_sessions WHERE status = 'active' LIMIT 1")
+    CookingSession findActiveSession();
+
+    @Query("SELECT EXISTS(SELECT 1 FROM cooking_sessions WHERE recipeId = :recipeId AND status = 'active')")
+    boolean isRecipeInActiveSession(long recipeId);
+}
+
+
+===== D:\work\codex_data\my\my-food\android\app\src\main\java\com\freecat\myrecipe\db\dao\IngredientDao.java =====
+package com.freecat.myrecipe.db.dao;
+
+import androidx.room.Dao;
+import androidx.room.Insert;
+import androidx.room.Query;
+
+import com.freecat.myrecipe.db.entity.Ingredient;
+
+import java.util.List;
+
+@Dao
+public interface IngredientDao {
+    @Insert
+    void insertAll(List<Ingredient> ingredients);
+
+    @Query("SELECT * FROM ingredients WHERE recipeId = :recipeId ORDER BY sortOrder ASC, id ASC")
+    List<Ingredient> listByRecipe(long recipeId);
+
+    @Query("DELETE FROM ingredients WHERE recipeId = :recipeId")
+    void deleteByRecipe(long recipeId);
+}
+
 
 ===== D:\work\codex_data\my\my-food\android\app\src\main\java\com\freecat\myrecipe\db\dao\PlanDao.java =====
 package com.freecat.myrecipe.db.dao;
@@ -494,8 +1099,10 @@ public interface PlanDao {
 package com.freecat.myrecipe.db.dao;
 
 import androidx.room.Dao;
+import androidx.room.Delete;
 import androidx.room.Insert;
 import androidx.room.Query;
+import androidx.room.Update;
 
 import com.freecat.myrecipe.db.entity.Recipe;
 
@@ -505,6 +1112,12 @@ import java.util.List;
 public interface RecipeDao {
     @Insert
     long insert(Recipe recipe);
+
+    @Update
+    void update(Recipe recipe);
+
+    @Delete
+    void delete(Recipe recipe);
 
     @Query("SELECT COUNT(*) FROM recipes WHERE planId = :planId")
     int countByPlan(long planId);
@@ -518,9 +1131,61 @@ public interface RecipeDao {
     @Query("SELECT * FROM recipes WHERE planId = :planId ORDER BY updatedAt DESC")
     List<Recipe> listByPlan(long planId);
 
+    @Query("SELECT * FROM recipes WHERE id = :recipeId LIMIT 1")
+    Recipe findById(long recipeId);
+
+    @Query("SELECT DISTINCT recipes.* FROM recipes LEFT JOIN ingredients ON ingredients.recipeId = recipes.id WHERE recipes.planId = :planId AND (:categoryId = 0 OR recipes.categoryId = :categoryId) AND (:keyword = '' OR recipes.title LIKE '%' || :keyword || '%' OR ingredients.name LIKE '%' || :keyword || '%') ORDER BY recipes.updatedAt DESC")
+    List<Recipe> searchByPlan(long planId, long categoryId, String keyword);
+
+    @Query("SELECT coverImage FROM recipes WHERE planId = :planId AND coverImage IS NOT NULL AND coverImage != ''")
+    List<String> listCoverImageNamesByPlan(long planId);
+
+    @Query("SELECT coverImage FROM recipes WHERE coverImage IS NOT NULL AND coverImage != ''")
+    List<String> listAllCoverImageNames();
+
+    @Query("SELECT COUNT(*) FROM recipes WHERE coverImage = :imageFileName")
+    int countByCoverImage(String imageFileName);
+
     @Query("DELETE FROM recipes WHERE planId = :planId")
     void deleteByPlan(long planId);
 }
+
+
+===== D:\work\codex_data\my\my-food\android\app\src\main\java\com\freecat\myrecipe\db\dao\RecipeStepDao.java =====
+package com.freecat.myrecipe.db.dao;
+
+import androidx.room.Dao;
+import androidx.room.Insert;
+import androidx.room.Query;
+
+import com.freecat.myrecipe.db.entity.RecipeStep;
+
+import java.util.List;
+
+@Dao
+public interface RecipeStepDao {
+    @Insert
+    void insertAll(List<RecipeStep> steps);
+
+    @Query("SELECT * FROM recipe_steps WHERE recipeId = :recipeId ORDER BY stepNumber ASC, id ASC")
+    List<RecipeStep> listByRecipe(long recipeId);
+
+    @Query("DELETE FROM recipe_steps WHERE recipeId = :recipeId")
+    void deleteByRecipe(long recipeId);
+
+    @Query("SELECT stepImage FROM recipe_steps WHERE recipeId IN (SELECT id FROM recipes WHERE planId = :planId) AND stepImage IS NOT NULL AND stepImage != ''")
+    List<String> listStepImageNamesByPlan(long planId);
+
+    @Query("SELECT stepImage FROM recipe_steps WHERE recipeId = :recipeId AND stepImage IS NOT NULL AND stepImage != ''")
+    List<String> listStepImageNamesByRecipe(long recipeId);
+
+    @Query("SELECT stepImage FROM recipe_steps WHERE stepImage IS NOT NULL AND stepImage != ''")
+    List<String> listAllStepImageNames();
+
+    @Query("SELECT COUNT(*) FROM recipe_steps WHERE stepImage = :imageFileName")
+    int countByStepImage(String imageFileName);
+}
+
 
 ===== D:\work\codex_data\my\my-food\android\app\src\main\java\com\freecat\myrecipe\db\entity\ActiveTimer.java =====
 package com.freecat.myrecipe.db.entity;
@@ -680,8 +1345,11 @@ import androidx.room.Room;
 import androidx.room.RoomDatabase;
 
 import com.freecat.myrecipe.db.dao.CategoryDao;
+import com.freecat.myrecipe.db.dao.CookingSessionDao;
+import com.freecat.myrecipe.db.dao.IngredientDao;
 import com.freecat.myrecipe.db.dao.PlanDao;
 import com.freecat.myrecipe.db.dao.RecipeDao;
+import com.freecat.myrecipe.db.dao.RecipeStepDao;
 import com.freecat.myrecipe.db.entity.ActiveTimer;
 import com.freecat.myrecipe.db.entity.Category;
 import com.freecat.myrecipe.db.entity.CookingSession;
@@ -703,6 +1371,12 @@ public abstract class AppDatabase extends RoomDatabase {
 
     public abstract RecipeDao recipeDao();
 
+    public abstract RecipeStepDao recipeStepDao();
+
+    public abstract IngredientDao ingredientDao();
+
+    public abstract CookingSessionDao cookingSessionDao();
+
     public static AppDatabase getInstance(Context context) {
         if (instance == null) {
             synchronized (AppDatabase.class) {
@@ -717,10 +1391,173 @@ public abstract class AppDatabase extends RoomDatabase {
 }
 
 
+===== D:\work\codex_data\my\my-food\android\app\src\main\java\com\freecat\myrecipe\util\ImageStorageHelper.java =====
+package com.freecat.myrecipe.util;
+
+import android.content.ContentResolver;
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Matrix;
+import android.net.Uri;
+
+import androidx.exifinterface.media.ExifInterface;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.UUID;
+
+public class ImageStorageHelper {
+    private static final int MAX_IMAGE_SIDE = 1080;
+    private static final int JPEG_QUALITY = 80;
+
+    private final ContentResolver contentResolver;
+    private final File imagesDir;
+
+    public ImageStorageHelper(Context context) {
+        contentResolver = context.getApplicationContext().getContentResolver();
+        imagesDir = new File(context.getApplicationContext().getFilesDir(), "images");
+    }
+
+    public StoredImage store(Uri uri) throws IOException {
+        Bitmap source = null;
+        Bitmap rotated = null;
+        Bitmap scaled = null;
+        File temporaryFile = null;
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            decode(uri, bounds);
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                throw new IOException("无法读取图片");
+            }
+
+            BitmapFactory.Options options = new BitmapFactory.Options();
+            options.inSampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight);
+            options.inPreferredConfig = Bitmap.Config.ARGB_8888;
+            source = decode(uri, options);
+            if (source == null) {
+                throw new IOException("无法解析图片");
+            }
+
+            rotated = rotate(source, readRotation(uri));
+            scaled = scaleDown(rotated);
+            if (!imagesDir.exists() && !imagesDir.mkdirs()) {
+                throw new IOException("无法创建图片目录");
+            }
+
+            String fileName = UUID.randomUUID().toString() + ".jpg";
+            File outputFile = new File(imagesDir, fileName);
+            temporaryFile = new File(imagesDir, UUID.randomUUID().toString() + ".tmp");
+            try (FileOutputStream output = new FileOutputStream(temporaryFile)) {
+                if (!scaled.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, output)) {
+                    throw new IOException("无法压缩图片");
+                }
+            }
+            if (!temporaryFile.renameTo(outputFile)) {
+                throw new IOException("无法保存图片");
+            }
+            temporaryFile = null;
+            return new StoredImage(fileName, "/images/" + fileName);
+        } finally {
+            if (temporaryFile != null) {
+                temporaryFile.delete();
+            }
+            recycleIfDistinct(scaled, rotated, source);
+        }
+    }
+
+    private Bitmap decode(Uri uri, BitmapFactory.Options options) throws IOException {
+        try (InputStream input = contentResolver.openInputStream(uri)) {
+            if (input == null) {
+                throw new IOException("无法打开图片");
+            }
+            return BitmapFactory.decodeStream(input, null, options);
+        }
+    }
+
+    private int readRotation(Uri uri) {
+        try (InputStream input = contentResolver.openInputStream(uri)) {
+            if (input == null) {
+                return 0;
+            }
+            int orientation = new ExifInterface(input).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL);
+            if (orientation == ExifInterface.ORIENTATION_ROTATE_90) {
+                return 90;
+            }
+            if (orientation == ExifInterface.ORIENTATION_ROTATE_180) {
+                return 180;
+            }
+            if (orientation == ExifInterface.ORIENTATION_ROTATE_270) {
+                return 270;
+            }
+        } catch (IOException ignored) {
+            // EXIF 读取失败时按原始方向保存。
+        }
+        return 0;
+    }
+
+    private int calculateInSampleSize(int width, int height) {
+        int sampleSize = 1;
+        while (width / sampleSize > MAX_IMAGE_SIDE * 2 || height / sampleSize > MAX_IMAGE_SIDE * 2) {
+            sampleSize *= 2;
+        }
+        return sampleSize;
+    }
+
+    private Bitmap rotate(Bitmap source, int rotation) {
+        if (rotation == 0) {
+            return source;
+        }
+        Matrix matrix = new Matrix();
+        matrix.postRotate(rotation);
+        return Bitmap.createBitmap(source, 0, 0, source.getWidth(), source.getHeight(), matrix, true);
+    }
+
+    private Bitmap scaleDown(Bitmap source) {
+        int largestSide = Math.max(source.getWidth(), source.getHeight());
+        if (largestSide <= MAX_IMAGE_SIDE) {
+            return source;
+        }
+        float scale = (float) MAX_IMAGE_SIDE / largestSide;
+        int width = Math.round(source.getWidth() * scale);
+        int height = Math.round(source.getHeight() * scale);
+        return Bitmap.createScaledBitmap(source, width, height, true);
+    }
+
+    private void recycleIfDistinct(Bitmap scaled, Bitmap rotated, Bitmap source) {
+        if (scaled != null && scaled != rotated && scaled != source) {
+            scaled.recycle();
+        }
+        if (rotated != null && rotated != source) {
+            rotated.recycle();
+        }
+        if (source != null) {
+            source.recycle();
+        }
+    }
+
+    public static class StoredImage {
+        public String fileName;
+        public String url;
+
+        public StoredImage(String fileName, String url) {
+            this.fileName = fileName;
+            this.url = url;
+        }
+    }
+}
+
+
 ===== D:\work\codex_data\my\my-food\android\app\src\main\java\com\freecat\myrecipe\MainActivity.java =====
 package com.freecat.myrecipe;
 
 import android.annotation.SuppressLint;
+import android.net.Uri;
 import android.os.Bundle;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -728,24 +1565,44 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
 import androidx.annotation.Nullable;
+import androidx.activity.OnBackPressedCallback;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.webkit.WebViewAssetLoader;
 
 import com.freecat.myrecipe.bridge.AndroidBridge;
 import com.freecat.myrecipe.data.PlanRepository;
+import com.freecat.myrecipe.data.RecipeRepository;
 
 import java.io.File;
 
 public class MainActivity extends AppCompatActivity {
     private WebView webView;
     private AndroidBridge androidBridge;
+    private ActivityResultLauncher<String> imagePickerLauncher;
+    private String pendingImageCallbackId;
 
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        imagePickerLauncher = registerForActivityResult(
+                new ActivityResultContracts.GetContent(),
+                this::onImageSelected);
         webView = new WebView(this);
         setContentView(webView);
         configureWebView();
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                if (webView != null && webView.canGoBack()) {
+                    webView.goBack();
+                    return;
+                }
+                setEnabled(false);
+                getOnBackPressedDispatcher().onBackPressed();
+            }
+        });
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -764,9 +1621,33 @@ public class MainActivity extends AppCompatActivity {
                 return assetLoader.shouldInterceptRequest(request.getUrl());
             }
         });
-        androidBridge = new AndroidBridge(webView, new PlanRepository(this));
+        androidBridge = new AndroidBridge(
+                webView,
+                new PlanRepository(this),
+                new RecipeRepository(this),
+                this::pickImage);
         webView.addJavascriptInterface(androidBridge, "AndroidBridge");
         webView.loadUrl("https://appassets.androidplatform.net/assets/web/index.html");
+    }
+
+    private void pickImage(String callbackId) {
+        runOnUiThread(() -> {
+            if (pendingImageCallbackId != null) {
+                androidBridge.completeImageSelection(callbackId, null, "已有图片选择请求");
+                return;
+            }
+            pendingImageCallbackId = callbackId;
+            imagePickerLauncher.launch("image/*");
+        });
+    }
+
+    private void onImageSelected(@Nullable Uri uri) {
+        String callbackId = pendingImageCallbackId;
+        pendingImageCallbackId = null;
+        if (callbackId == null || androidBridge == null) {
+            return;
+        }
+        androidBridge.completeImageSelection(callbackId, uri, null);
     }
 
     @Override
@@ -819,8 +1700,8 @@ function submit() {
       <h2>{{ title }}</h2>
       <van-field v-model="value" :placeholder="placeholder" maxlength="30" clearable autofocus />
       <div class="name-editor-actions">
-        <van-button plain type="default" @click="close">鍙栨秷</van-button>
-        <van-button type="primary" @click="submit">纭畾</van-button>
+        <van-button plain type="default" @click="close">取消</van-button>
+        <van-button type="primary" @click="submit">确定</van-button>
       </div>
     </section>
   </van-popup>
@@ -852,17 +1733,23 @@ import { createRouter, createWebHashHistory } from 'vue-router'
 import HomePage from '../views/HomePage.vue'
 import PlanManagePage from '../views/PlanManagePage.vue'
 import CategoryManagePage from '../views/CategoryManagePage.vue'
+import RecipeEditPage from '../views/RecipeEditPage.vue'
+import RecipeDetailPage from '../views/RecipeDetailPage.vue'
 
 const router = createRouter({
   history: createWebHashHistory(),
   routes: [
     { path: '/', name: 'home', component: HomePage },
     { path: '/plans', name: 'plans', component: PlanManagePage },
-    { path: '/categories', name: 'categories', component: CategoryManagePage }
+    { path: '/categories', name: 'categories', component: CategoryManagePage },
+    { path: '/recipe/new', name: 'recipe-new', component: RecipeEditPage },
+    { path: '/recipe/:id/edit', name: 'recipe-edit', component: RecipeEditPage },
+    { path: '/recipe/:id', name: 'recipe-detail', component: RecipeDetailPage }
   ]
 })
 
 export default router
+
 
 ===== D:\work\codex_data\my\my-food\frontend\src\stores\app.js =====
 import { computed, reactive } from 'vue'
@@ -911,9 +1798,27 @@ export function useAppStore() {
     clearPlan: (planId) => mutate('clearPlan', { planId }),
     createCategory: (planId, name) => mutate('createCategory', { planId, name }),
     renameCategory: (categoryId, name) => mutate('renameCategory', { categoryId, name }),
-    deleteCategory: (categoryId) => mutate('deleteCategory', { categoryId })
+    deleteCategory: (categoryId) => mutate('deleteCategory', { categoryId }),
+    getPlanRecipeCount: (planId) => callNative('getPlanRecipeCount', { planId }),
+    getCategoryRecipeCount: (categoryId) => callNative('getCategoryRecipeCount', { categoryId }),
+    getRecipeDetail: (recipeId) => callNative('getRecipeDetail', { recipeId }),
+    async saveRecipe(recipe) {
+      const detail = await callNative('saveRecipe', recipe)
+      await refresh()
+      return detail
+    },
+    deleteRecipe: (recipeId) => mutate('deleteRecipe', { recipeId }),
+    searchRecipes(categoryId, keyword) {
+      return callNative('searchRecipes', {
+        planId: state.selectedPlanId,
+        categoryId,
+        keyword
+      })
+    },
+    pickAndCompressImage: () => callNative('pickAndCompressImage')
   }
 }
+
 
 ===== D:\work\codex_data\my\my-food\frontend\src\utils\bridge.js =====
 const pendingCalls = new Map()
@@ -923,6 +1828,8 @@ const mockState = {
   plans: [],
   categories: [],
   recipes: [],
+  ingredients: [],
+  steps: [],
   selectedPlanId: 0
 }
 
@@ -935,50 +1842,178 @@ function clone(value) {
   return JSON.parse(JSON.stringify(value))
 }
 
+function imageFileUrl(value) {
+  if (!value) return ''
+  if (/^(data:|blob:|https?:|\/images\/)/.test(value)) return value
+  return `/images/${value}`
+}
+
+export function imageUrl(value) {
+  return imageFileUrl(value)
+}
+
+function createDefaultCategories(planId) {
+  ;['未分类', '家常小炒', '汤羹煲仔', '烘焙甜点', '减脂轻食'].forEach((name, index) => {
+    mockState.categories.push({ id: nextId(), planId, name, system: index === 0, sortOrder: index })
+  })
+}
+
 function mockBootstrap() {
   if (mockState.plans.length === 0) {
     const now = Date.now()
-    const plan = { id: nextId(), name: '鏂规涓€', lastOpenedAt: now, createdAt: now, updatedAt: now }
+    const plan = { id: nextId(), name: '方案一', lastOpenedAt: now, createdAt: now, updatedAt: now }
     mockState.plans.push(plan)
     mockState.selectedPlanId = plan.id
-    ;['鏈垎绫?, '瀹跺父灏忕倰', '姹ょ竟鐓蹭粩', '鐑樼剻鐢滅偣', '鍑忚剛杞婚'].forEach((name, index) => {
-      mockState.categories.push({ id: nextId(), planId: plan.id, name, system: index === 0, sortOrder: index })
-    })
+    createDefaultCategories(plan.id)
   }
   const selectedPlanId = mockState.selectedPlanId
-  return {
+  return clone({
     plans: mockState.plans.slice().sort((left, right) => right.lastOpenedAt - left.lastOpenedAt),
     selectedPlanId,
     categories: mockState.categories.filter((item) => item.planId === selectedPlanId),
-    recipes: mockState.recipes.filter((item) => item.planId === selectedPlanId)
-  }
+    recipes: mockState.recipes.filter((item) => item.planId === selectedPlanId).sort((left, right) => right.updatedAt - left.updatedAt)
+  })
 }
 
 function getMockPlan(planId) {
-  const plan = mockState.plans.find((item) => item.id === planId)
-  if (!plan) throw new Error('鏂规涓嶅瓨鍦?)
+  const plan = mockState.plans.find((item) => item.id === Number(planId))
+  if (!plan) throw new Error('方案不存在')
   return plan
 }
 
-function requiredText(value, fieldName) {
+function getMockRecipe(recipeId) {
+  const recipe = mockState.recipes.find((item) => item.id === Number(recipeId))
+  if (!recipe) throw new Error('菜谱不存在')
+  return recipe
+}
+
+function getMockCategory(categoryId) {
+  const category = mockState.categories.find((item) => item.id === Number(categoryId))
+  if (!category) throw new Error('分类不存在')
+  return category
+}
+
+function requiredText(value, fieldName, maxLength = 30) {
   const normalized = String(value || '').trim()
-  if (!normalized) throw new Error(`${fieldName}涓嶈兘涓虹┖`)
-  if (normalized.length > 30) throw new Error(`${fieldName}涓嶈兘瓒呰繃30瀛梎)
+  if (!normalized) throw new Error(`${fieldName}不能为空`)
+  if (normalized.length > maxLength) throw new Error(`${fieldName}不能超过${maxLength}字`)
   return normalized
+}
+
+function normalizeImage(value) {
+  if (!value) return null
+  if (String(value).includes('/') && !String(value).startsWith('data:') && !String(value).startsWith('blob:')) throw new Error('图片文件名无效')
+  return String(value)
+}
+
+function recipeDetail(recipeId) {
+  const recipe = getMockRecipe(recipeId)
+  return clone({
+    recipe,
+    ingredients: mockState.ingredients.filter((item) => item.recipeId === recipe.id).sort((left, right) => left.sortOrder - right.sortOrder),
+    steps: mockState.steps.filter((item) => item.recipeId === recipe.id).sort((left, right) => left.stepNumber - right.stepNumber),
+    cooking: false
+  })
+}
+
+function normalizeCookTime(value) {
+  if (value === null || value === undefined || value === '') return null
+  const cookTime = Number(value)
+  if (!Number.isInteger(cookTime) || cookTime < 1 || cookTime > 1440) throw new Error('用时需在1至1440分钟之间')
+  return cookTime
+}
+
+function normalizeDifficulty(value) {
+  const difficulty = Number(value || 3)
+  if (!Number.isInteger(difficulty) || difficulty < 1 || difficulty > 5) throw new Error('难度值无效')
+  return difficulty
+}
+
+function normalizeIngredients(items) {
+  return (items || []).reduce((result, item) => {
+    const name = String(item?.name || '').trim()
+    if (name) result.push({ name, amount: String(item?.amount || '').trim() })
+    return result
+  }, [])
+}
+
+function normalizeSteps(items) {
+  if (!Array.isArray(items) || items.length === 0) throw new Error('至少保留一个步骤')
+  return items.map((item) => {
+    const description = requiredText(item?.description, '步骤描述', 1000)
+    const rawTimer = item?.timerSeconds
+    const timerSeconds = rawTimer === null || rawTimer === undefined || rawTimer === '' ? 0 : Number(rawTimer)
+    if (!Number.isInteger(timerSeconds) || timerSeconds < 0 || timerSeconds > 86400) throw new Error('步骤计时需在1秒至24小时之间')
+    return { description, stepImage: normalizeImage(item?.stepImage), timerSeconds }
+  })
+}
+
+function saveMockRecipe(payload) {
+  const plan = getMockPlan(payload.planId)
+  const title = requiredText(payload.title, '菜谱名称', 60)
+  const selectedCategory = Number(payload.categoryId || 0)
+  const category = selectedCategory > 0
+    ? getMockCategory(selectedCategory)
+    : mockState.categories.find((item) => item.planId === plan.id && item.system)
+  if (!category || category.planId !== plan.id) throw new Error('分类不属于当前方案')
+  const ingredients = normalizeIngredients(payload.ingredients)
+  const steps = normalizeSteps(payload.steps)
+  const now = Date.now()
+  const recipeId = Number(payload.id || 0)
+  const recipe = recipeId ? getMockRecipe(recipeId) : { id: nextId(), planId: plan.id }
+  if (recipe.planId !== plan.id) throw new Error('不能将菜谱移动到其他方案')
+  recipe.categoryId = category.id
+  recipe.title = title
+  recipe.coverImage = normalizeImage(payload.coverImage)
+  recipe.cookTime = normalizeCookTime(payload.cookTime)
+  recipe.difficulty = normalizeDifficulty(payload.difficulty)
+  recipe.notes = String(payload.notes || '').trim()
+  recipe.updatedAt = now
+  if (!recipeId) mockState.recipes.push(recipe)
+  mockState.ingredients = mockState.ingredients.filter((item) => item.recipeId !== recipe.id)
+  mockState.steps = mockState.steps.filter((item) => item.recipeId !== recipe.id)
+  ingredients.forEach((item, index) => mockState.ingredients.push({ id: nextId(), recipeId: recipe.id, ...item, sortOrder: index }))
+  steps.forEach((item, index) => mockState.steps.push({ id: nextId(), recipeId: recipe.id, ...item, stepNumber: index + 1 }))
+  return recipeDetail(recipe.id)
+}
+
+function pickMockImage() {
+  return new Promise((resolve) => {
+    const input = document.createElement('input')
+    input.type = 'file'
+    input.accept = 'image/*'
+    input.style.display = 'none'
+    const finish = (result) => {
+      input.remove()
+      resolve(result)
+    }
+    input.addEventListener('change', () => {
+      const file = input.files?.[0]
+      if (!file) {
+        finish({ cancelled: true })
+        return
+      }
+      const reader = new FileReader()
+      reader.onload = () => finish({ fileName: reader.result, url: reader.result, cancelled: false })
+      reader.onerror = () => finish({ cancelled: true })
+      reader.readAsDataURL(file)
+    })
+    input.addEventListener('cancel', () => finish({ cancelled: true }), { once: true })
+    document.body.appendChild(input)
+    input.click()
+  })
 }
 
 function callMock(method, payload) {
   const now = Date.now()
   if (method === 'getBootstrapState') return mockBootstrap()
   if (method === 'createPlan') {
-    const name = requiredText(payload.name, '鏂规鍚嶇О')
-    if (mockState.plans.some((item) => item.name === name)) throw new Error('鏂规鍚嶇О宸插瓨鍦?)
+    const name = requiredText(payload.name, '方案名称')
+    if (mockState.plans.some((item) => item.name === name)) throw new Error('方案名称已存在')
     const plan = { id: nextId(), name, lastOpenedAt: now, createdAt: now, updatedAt: now }
     mockState.plans.push(plan)
-    ;['鏈垎绫?, '瀹跺父灏忕倰', '姹ょ竟鐓蹭粩', '鐑樼剻鐢滅偣', '鍑忚剛杞婚'].forEach((categoryName, index) => {
-      mockState.categories.push({ id: nextId(), planId: plan.id, name: categoryName, system: index === 0, sortOrder: index })
-    })
-    return plan
+    createDefaultCategories(plan.id)
+    return clone(plan)
   }
   if (method === 'selectPlan') {
     const plan = getMockPlan(payload.planId)
@@ -989,46 +2024,51 @@ function callMock(method, payload) {
   }
   if (method === 'renamePlan') {
     const plan = getMockPlan(payload.planId)
-    const name = requiredText(payload.name, '鏂规鍚嶇О')
-    if (mockState.plans.some((item) => item.id !== plan.id && item.name === name)) throw new Error('鏂规鍚嶇О宸插瓨鍦?)
+    const name = requiredText(payload.name, '方案名称')
+    if (mockState.plans.some((item) => item.id !== plan.id && item.name === name)) throw new Error('方案名称已存在')
     plan.name = name
     plan.updatedAt = now
     return mockBootstrap()
   }
   if (method === 'deletePlan') {
-    if (mockState.plans.length <= 1) throw new Error('鑷冲皯淇濈暀涓€涓柟妗?)
-    mockState.plans = mockState.plans.filter((item) => item.id !== payload.planId)
-    mockState.categories = mockState.categories.filter((item) => item.planId !== payload.planId)
-    mockState.recipes = mockState.recipes.filter((item) => item.planId !== payload.planId)
-    if (mockState.selectedPlanId === payload.planId) mockState.selectedPlanId = mockState.plans[0].id
+    if (mockState.plans.length <= 1) throw new Error('至少保留一个方案')
+    const plan = getMockPlan(payload.planId)
+    const recipeIds = mockState.recipes.filter((item) => item.planId === plan.id).map((item) => item.id)
+    mockState.plans = mockState.plans.filter((item) => item.id !== plan.id)
+    mockState.categories = mockState.categories.filter((item) => item.planId !== plan.id)
+    mockState.recipes = mockState.recipes.filter((item) => item.planId !== plan.id)
+    mockState.ingredients = mockState.ingredients.filter((item) => !recipeIds.includes(item.recipeId))
+    mockState.steps = mockState.steps.filter((item) => !recipeIds.includes(item.recipeId))
+    if (mockState.selectedPlanId === plan.id) mockState.selectedPlanId = mockState.plans[0].id
     return mockBootstrap()
   }
   if (method === 'clearPlan') {
-    getMockPlan(payload.planId)
-    mockState.recipes = mockState.recipes.filter((item) => item.planId !== payload.planId)
+    const plan = getMockPlan(payload.planId)
+    const recipeIds = mockState.recipes.filter((item) => item.planId === plan.id).map((item) => item.id)
+    mockState.recipes = mockState.recipes.filter((item) => item.planId !== plan.id)
+    mockState.ingredients = mockState.ingredients.filter((item) => !recipeIds.includes(item.recipeId))
+    mockState.steps = mockState.steps.filter((item) => !recipeIds.includes(item.recipeId))
     return mockBootstrap()
   }
   if (method === 'createCategory') {
     const plan = getMockPlan(payload.planId)
-    const name = requiredText(payload.name, '鍒嗙被鍚嶇О')
-    if (mockState.categories.some((item) => item.planId === plan.id && item.name === name)) throw new Error('鍒嗙被鍚嶇О宸插瓨鍦?)
+    const name = requiredText(payload.name, '分类名称')
+    if (mockState.categories.some((item) => item.planId === plan.id && item.name === name)) throw new Error('分类名称已存在')
     const category = { id: nextId(), planId: plan.id, name, system: false, sortOrder: mockState.categories.filter((item) => item.planId === plan.id).length }
     mockState.categories.push(category)
-    return category
+    return clone(category)
   }
   if (method === 'renameCategory') {
-    const category = mockState.categories.find((item) => item.id === payload.categoryId)
-    if (!category) throw new Error('鍒嗙被涓嶅瓨鍦?)
-    if (category.system) throw new Error('鏈垎绫讳笉鍙噸鍛藉悕')
-    const name = requiredText(payload.name, '鍒嗙被鍚嶇О')
-    if (mockState.categories.some((item) => item.planId === category.planId && item.id !== category.id && item.name === name)) throw new Error('鍒嗙被鍚嶇О宸插瓨鍦?)
+    const category = getMockCategory(payload.categoryId)
+    if (category.system) throw new Error('未分类不可重命名')
+    const name = requiredText(payload.name, '分类名称')
+    if (mockState.categories.some((item) => item.planId === category.planId && item.id !== category.id && item.name === name)) throw new Error('分类名称已存在')
     category.name = name
     return mockBootstrap()
   }
   if (method === 'deleteCategory') {
-    const category = mockState.categories.find((item) => item.id === payload.categoryId)
-    if (!category) throw new Error('鍒嗙被涓嶅瓨鍦?)
-    if (category.system) throw new Error('鏈垎绫讳笉鍙垹闄?)
+    const category = getMockCategory(payload.categoryId)
+    if (category.system) throw new Error('未分类不可删除')
     const fallback = mockState.categories.find((item) => item.planId === category.planId && item.system)
     mockState.recipes.forEach((recipe) => {
       if (recipe.categoryId === category.id) recipe.categoryId = fallback.id
@@ -1036,7 +2076,37 @@ function callMock(method, payload) {
     mockState.categories = mockState.categories.filter((item) => item.id !== category.id)
     return mockBootstrap()
   }
-  throw new Error(`鏆備笉鏀寔 ${method}`)
+  if (method === 'getPlanRecipeCount') {
+    getMockPlan(payload.planId)
+    return mockState.recipes.filter((recipe) => recipe.planId === Number(payload.planId)).length
+  }
+  if (method === 'getCategoryRecipeCount') {
+    getMockCategory(payload.categoryId)
+    return mockState.recipes.filter((recipe) => recipe.categoryId === Number(payload.categoryId)).length
+  }
+  if (method === 'getRecipeDetail') return recipeDetail(payload.recipeId)
+  if (method === 'saveRecipe') return saveMockRecipe(payload)
+  if (method === 'deleteRecipe') {
+    const recipe = getMockRecipe(payload.recipeId)
+    mockState.recipes = mockState.recipes.filter((item) => item.id !== recipe.id)
+    mockState.ingredients = mockState.ingredients.filter((item) => item.recipeId !== recipe.id)
+    mockState.steps = mockState.steps.filter((item) => item.recipeId !== recipe.id)
+    return mockBootstrap()
+  }
+  if (method === 'searchRecipes') {
+    const planId = Number(payload.planId)
+    const categoryId = Number(payload.categoryId || 0)
+    const keyword = String(payload.keyword || '').trim().toLowerCase()
+    return clone(mockState.recipes.filter((recipe) => {
+      if (recipe.planId !== planId || (categoryId > 0 && recipe.categoryId !== categoryId)) return false
+      if (!keyword) return true
+      const titleMatches = recipe.title.toLowerCase().includes(keyword)
+      const ingredientMatches = mockState.ingredients.some((item) => item.recipeId === recipe.id && item.name.toLowerCase().includes(keyword))
+      return titleMatches || ingredientMatches
+    }).sort((left, right) => right.updatedAt - left.updatedAt))
+  }
+  if (method === 'pickAndCompressImage') return pickMockImage()
+  throw new Error(`暂不支持 ${method}`)
 }
 
 window.AndroidBridgeClient = {
@@ -1045,7 +2115,7 @@ window.AndroidBridgeClient = {
     if (!deferred) return
     pendingCalls.delete(callbackId)
     if (payload.success) deferred.resolve(payload.data)
-    else deferred.reject(new Error(payload.data || '鎿嶄綔澶辫触'))
+    else deferred.reject(new Error(payload.data || '操作失败'))
   }
 }
 
@@ -1064,6 +2134,7 @@ export function callNative(method, payload = {}) {
     }
   })
 }
+
 
 ===== D:\work\codex_data\my\my-food\frontend\src\views\CategoryManagePage.vue =====
 <script setup>
@@ -1097,17 +2168,18 @@ async function saveName(name) {
     if (editorMode.value === 'create') await store.createCategory(currentPlan.value.id, name)
     else await store.renameCategory(editingCategory.value.id, name)
     editorVisible.value = false
-    showSuccessToast(editorMode.value === 'create' ? '鍒嗙被宸插垱寤? : '鍚嶇О宸叉洿鏂?)
+    showSuccessToast(editorMode.value === 'create' ? '分类已创建' : '名称已更新')
   } catch (error) {
-    showFailToast(error.message || '鎿嶄綔澶辫触')
+    showFailToast(error.message || '操作失败')
   }
 }
 
 async function deleteCategory(category) {
   try {
-    await showConfirmDialog({ title: '鍒犻櫎鍒嗙被', message: `鈥?{category.name}鈥濅腑鐨勮彍璋卞皢绉诲叆鏈垎绫汇€俙, confirmButtonText: '鍒犻櫎' })
+    const recipeCount = await store.getCategoryRecipeCount(category.id)
+    await showConfirmDialog({ title: '删除分类', message: `“${category.name}”下共有 ${recipeCount} 道菜谱，删除后将移入未分类。`, confirmButtonText: '删除' })
     await store.deleteCategory(category.id)
-    showSuccessToast('鍒嗙被宸插垹闄?)
+    showSuccessToast('分类已删除')
   } catch (error) {
     if (error?.message) showFailToast(error.message)
   }
@@ -1117,17 +2189,17 @@ async function deleteCategory(category) {
 <template>
   <section class="page">
     <header class="page-header manage-header">
-      <van-nav-bar title="鍒嗙被绠＄悊" left-text="杩斿洖" left-arrow @click-left="router.back()" />
-      <p class="page-subtitle">{{ currentPlan?.name || '' }}涓殑鑿滆氨鍒嗙被</p>
+      <van-nav-bar title="分类管理" left-text="返回" left-arrow @click-left="router.back()" />
+      <p class="page-subtitle">{{ currentPlan?.name || '' }}中的菜谱分类</p>
     </header>
 
     <section class="surface">
       <van-cell-group inset>
-        <van-cell v-for="category in store.state.categories" :key="category.id" :title="category.name" :label="category.system ? '绯荤粺鍒嗙被锛屼笉鍙慨鏀? : '鍒犻櫎鍚庤彍璋卞皢绉诲叆鏈垎绫?">
+        <van-cell v-for="category in store.state.categories" :key="category.id" :title="category.name" :label="category.system ? '系统分类，不可修改' : '删除后菜谱将移入未分类'">
           <template #right-icon>
             <div v-if="!category.system" class="category-actions">
-              <van-button size="small" plain type="primary" @click="openRename(category)">鏀瑰悕</van-button>
-              <van-button size="small" plain type="danger" @click="deleteCategory(category)">鍒犻櫎</van-button>
+              <van-button size="small" plain type="primary" @click="openRename(category)">改名</van-button>
+              <van-button size="small" plain type="danger" @click="deleteCategory(category)">删除</van-button>
             </div>
           </template>
         </van-cell>
@@ -1135,14 +2207,14 @@ async function deleteCategory(category) {
     </section>
 
     <div class="page-actions safe-area-bottom">
-      <van-button block type="primary" icon="plus" @click="openCreate">鏂板缓鍒嗙被</van-button>
+      <van-button block type="primary" icon="plus" @click="openCreate">新建分类</van-button>
     </div>
 
     <NameEditorPopup
       v-model:show="editorVisible"
-      :title="editorMode === 'create' ? '鏂板缓鍒嗙被' : '閲嶅懡鍚嶅垎绫?"
+      :title="editorMode === 'create' ? '新建分类' : '重命名分类'"
       :initial-value="editingCategory?.name || ''"
-      placeholder="杈撳叆鍒嗙被鍚嶇О"
+      placeholder="输入分类名称"
       @submit="saveName"
     />
   </section>
@@ -1150,7 +2222,7 @@ async function deleteCategory(category) {
 
 <style scoped>
 .manage-header {
-  padding: 0 0 12px;
+  padding: 0 0 14px;
 }
 
 .manage-header :deep(.van-nav-bar) {
@@ -1166,53 +2238,120 @@ async function deleteCategory(category) {
   gap: 8px;
 }
 
+.category-actions :deep(.van-button) {
+  border-radius: 16px;
+}
+
+.surface :deep(.van-cell) {
+  padding: 15px 14px;
+}
+
+.surface :deep(.van-cell__title) {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.surface :deep(.van-cell__label) {
+  margin-top: 4px;
+  color: var(--text-secondary);
+}
+
 .page-actions {
-  margin: 20px 16px 0;
+  margin: 22px 20px 0;
+}
+
+.page-actions :deep(.van-button) {
+  min-height: 44px;
+  border-radius: 22px;
 }
 </style>
 
 
 ===== D:\work\codex_data\my\my-food\frontend\src\views\HomePage.vue =====
 <script setup>
-import { computed, ref } from 'vue'
-import { showToast } from 'vant'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { showFailToast, showToast } from 'vant'
 import { useRouter } from 'vue-router'
+import { imageUrl } from '../utils/bridge'
 import { useAppStore } from '../stores/app'
 
 const router = useRouter()
 const store = useAppStore()
 const keyword = ref('')
 const categoryId = ref(0)
+const recipes = ref([])
+const searching = ref(false)
+let searchTimer = null
+let searchSequence = 0
 
-const recipes = computed(() => {
-  const normalizedKeyword = keyword.value.trim().toLowerCase()
-  return store.state.recipes.filter((recipe) => {
-    const categoryMatches = categoryId.value === 0 || recipe.categoryId === categoryId.value
-    const keywordMatches = !normalizedKeyword || recipe.title.toLowerCase().includes(normalizedKeyword)
-    return categoryMatches && keywordMatches
-  })
-})
+const difficultyLabels = ['简单', '较易', '普通', '较难', '困难']
+const currentPlan = computed(() => store.currentPlan.value)
+
+function categoryName(categoryIdValue) {
+  return store.state.categories.find((category) => category.id === categoryIdValue)?.name || '未分类'
+}
+
+function difficultyLabel(difficulty) {
+  return difficultyLabels[(difficulty || 3) - 1] || '普通'
+}
+
+function scheduleSearch() {
+  if (searchTimer) clearTimeout(searchTimer)
+  searchTimer = setTimeout(runSearch, 250)
+}
+
+async function runSearch() {
+  const requestId = ++searchSequence
+  if (!store.state.selectedPlanId) {
+    recipes.value = []
+    return
+  }
+  searching.value = true
+  try {
+    const result = await store.searchRecipes(categoryId.value, keyword.value)
+    if (requestId === searchSequence) recipes.value = result
+  } catch (error) {
+    if (requestId === searchSequence) showFailToast(error.message || '搜索失败')
+  } finally {
+    if (requestId === searchSequence) searching.value = false
+  }
+}
 
 function openRecipeEditor() {
-  showToast('鑿滆氨褰曞叆灏嗗湪涓嬩竴寮€鍙戦樁娈垫帴鍏?)
+  const query = categoryId.value > 0 ? { categoryId: String(categoryId.value) } : undefined
+  router.push({ path: '/recipe/new', query })
 }
+
+watch(() => store.state.selectedPlanId, () => {
+  categoryId.value = 0
+})
+
+watch([() => store.state.selectedPlanId, categoryId, keyword], scheduleSearch, { immediate: true })
+
+onBeforeUnmount(() => {
+  if (searchTimer) clearTimeout(searchTimer)
+})
 </script>
 
 <template>
   <section class="page home-page">
     <header class="home-header">
-      <button class="plan-selector" type="button" @click="router.push('/plans')">
-        <span class="plan-label">褰撳墠鏂规</span>
-        <strong>{{ store.currentPlan.value?.name || '鏂规' }}</strong>
-        <span class="plan-arrow">鈥?/span>
-      </button>
-      <button class="data-button" type="button" aria-label="鏁版嵁涓庡垎浜? @click="showToast('鏁版嵁涓庡垎浜皢鍦ㄥ悗缁樁娈垫帴鍏?)">鈰?/button>
+      <h1>蓝味食笺</h1>
+      <div class="home-toolbar">
+        <button class="plan-selector" type="button" @click="router.push('/plans')">
+          <span>{{ currentPlan?.name || '方案一' }}</span>
+          <van-icon name="arrow-down" size="12" />
+        </button>
+        <button class="data-button" type="button" aria-label="数据与分享" @click="showToast('数据与分享将在后续阶段接入')">
+          <van-icon name="share-o" size="21" />
+        </button>
+      </div>
     </header>
 
     <div class="home-content">
-      <van-search v-model="keyword" shape="round" placeholder="鎼滅储鑿滃悕鎴栭鏉? />
-      <div class="category-row" role="tablist" aria-label="鍒嗙被绛涢€?>
-        <button class="category-chip" :class="{ active: categoryId === 0 }" type="button" @click="categoryId = 0">鍏ㄩ儴</button>
+      <van-search v-model="keyword" shape="round" placeholder="搜索菜名或食材" />
+      <div class="category-row" role="tablist" aria-label="分类筛选">
+        <button class="category-chip" :class="{ active: categoryId === 0 }" type="button" @click="categoryId = 0">全部</button>
         <button
           v-for="category in store.state.categories"
           :key="category.id"
@@ -1223,38 +2362,72 @@ function openRecipeEditor() {
         >
           {{ category.name }}
         </button>
-        <button class="category-manage" type="button" aria-label="绠＄悊鍒嗙被" @click="router.push('/categories')">绠＄悊</button>
+        <button class="category-manage" type="button" aria-label="管理分类" @click="router.push('/categories')">管理</button>
       </div>
 
-      <section v-if="recipes.length" class="recipe-list" aria-label="鑿滆氨鍒楄〃">
-        <article v-for="recipe in recipes" :key="recipe.id" class="recipe-card">
-          <div class="recipe-cover">鏃犲皝闈?/div>
+      <section v-if="recipes.length" class="recipe-list" aria-label="菜谱列表">
+        <article
+          v-for="recipe in recipes"
+          :key="recipe.id"
+          class="recipe-card"
+          role="button"
+          tabindex="0"
+          @click="router.push(`/recipe/${recipe.id}`)"
+          @keydown.enter="router.push(`/recipe/${recipe.id}`)"
+        >
+          <img v-if="recipe.coverImage" class="recipe-cover-image" :src="imageUrl(recipe.coverImage)" :alt="recipe.title">
+          <div v-else class="recipe-cover-placeholder" aria-hidden="true">
+            <span class="utensil-icon">餐</span>
+          </div>
           <div class="recipe-copy">
             <h2>{{ recipe.title }}</h2>
-            <p>{{ recipe.cookTime ? `${recipe.cookTime} 鍒嗛挓` : '鐢ㄦ椂鏈～鍐? }}</p>
+            <div class="recipe-tags">
+              <span>{{ categoryName(recipe.categoryId) }}</span>
+            </div>
+            <div class="recipe-meta">
+              <span v-if="recipe.cookTime"><van-icon name="clock-o" />{{ recipe.cookTime }} 分钟</span>
+              <span><van-icon name="star-o" />{{ difficultyLabel(recipe.difficulty) }}</span>
+            </div>
           </div>
         </article>
       </section>
       <section v-else class="empty-state">
-        <h2>{{ keyword ? '娌℃湁鎵惧埌鍖归厤鐨勮彍璋? : '杩樻病鏈夎彍璋? }}</h2>
-        <p>{{ keyword ? '鎹竴涓叧閿瘝璇曡瘯' : '浠庣涓€閬撹彍寮€濮嬭褰曞惂' }}</p>
+        <van-loading v-if="searching" size="24" />
+        <template v-else>
+          <h2>{{ keyword ? '没有找到匹配的菜谱' : '还没有菜谱' }}</h2>
+          <p>{{ keyword ? '换一个关键词试试' : '从第一道菜开始记录吧' }}</p>
+        </template>
       </section>
     </div>
 
-    <van-button class="create-recipe" round type="primary" icon="plus" @click="openRecipeEditor">鏂板缓鑿滆氨</van-button>
+    <van-button class="create-recipe" round type="primary" icon="plus" @click="openRecipeEditor">新建菜谱</van-button>
   </section>
 </template>
 
 <style scoped>
 .home-page {
-  background: #f6f8fc;
+  background: var(--page-background);
 }
 
 .home-header {
+  padding: 22px 20px 10px;
+}
+
+.home-header h1 {
+  margin: 0;
+  color: var(--text-primary);
+  font-family: "Songti SC", "STSong", serif;
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: 2px;
+  text-align: center;
+}
+
+.home-toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 18px 20px 8px;
+  margin-top: 18px;
 }
 
 .plan-selector,
@@ -1266,37 +2439,24 @@ function openRecipeEditor() {
 }
 
 .plan-selector {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  padding: 0;
-  color: #172033;
-  text-align: left;
-}
-
-.plan-label {
-  color: #64748b;
-  font-size: 12px;
-}
-
-.plan-selector strong {
-  margin-top: 2px;
-  font-size: 24px;
-  line-height: 32px;
-}
-
-.plan-arrow {
-  position: absolute;
-  margin: 20px 0 0 calc(100% + 6px);
-  color: #94a3b8;
-  font-size: 22px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 34px;
+  padding: 0 13px;
+  border-radius: 20px;
+  background: var(--brand-soft);
+  color: var(--text-primary);
+  font-size: 14px;
 }
 
 .data-button {
-  width: 40px;
-  height: 40px;
-  color: #475569;
-  font-size: 28px;
+  display: inline-flex;
+  width: 34px;
+  height: 34px;
+  align-items: center;
+  justify-content: center;
+  color: var(--brand-color);
 }
 
 .home-content {
@@ -1307,7 +2467,7 @@ function openRecipeEditor() {
   display: flex;
   gap: 8px;
   overflow-x: auto;
-  padding: 5px 20px 14px;
+  padding: 7px 20px 16px;
   scrollbar-width: none;
 }
 
@@ -1320,71 +2480,126 @@ function openRecipeEditor() {
   flex: 0 0 auto;
   min-height: 34px;
   padding: 0 13px;
-  border: 1px solid #d9e1ed;
+  border: 1px solid var(--hairline-border);
   border-radius: 17px;
-  color: #475569;
+  background: var(--card-background);
+  color: var(--text-secondary);
   font-size: 14px;
 }
 
 .category-chip.active {
-  border-color: #2563eb;
-  background: #2563eb;
+  border-color: var(--brand-color);
+  background: var(--brand-color);
   color: #ffffff;
 }
 
 .category-manage {
   border-style: dashed;
-  color: #2563eb;
+  color: var(--brand-color);
 }
 
 .recipe-list {
-  padding: 0 16px;
+  padding: 0 20px;
 }
 
 .recipe-card {
   display: flex;
-  gap: 14px;
-  min-height: 104px;
-  margin-bottom: 12px;
+  min-height: 112px;
+  margin-bottom: 14px;
+  padding: 12px;
+  gap: 12px;
   overflow: hidden;
-  border: 1px solid #e5eaf2;
-  border-radius: 8px;
-  background: #ffffff;
+  border: 1px solid var(--hairline-border);
+  border-radius: 14px;
+  background: var(--card-background);
+  box-shadow: var(--card-shadow);
 }
 
-.recipe-cover {
+.recipe-cover-image,
+.recipe-cover-placeholder {
+  width: 88px;
+  min-width: 88px;
+  height: 88px;
+  border-radius: 10px;
+  object-fit: cover;
+}
+
+.recipe-cover-placeholder {
   display: flex;
-  width: 104px;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  background: #e7eefb;
-  color: #64748b;
-  font-size: 12px;
+  background: linear-gradient(145deg, #eef3f5, #e1ebee);
+  color: var(--brand-color);
+}
+
+.utensil-icon {
+  display: flex;
+  width: 31px;
+  height: 31px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  font-family: "Songti SC", serif;
+  font-size: 15px;
 }
 
 .recipe-copy {
-  padding: 16px 12px 12px 0;
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  padding: 2px 0;
 }
 
 .recipe-copy h2 {
   margin: 0;
-  font-size: 17px;
+  overflow: hidden;
+  color: var(--text-primary);
+  font-size: 16px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.recipe-copy p {
-  margin: 8px 0 0;
-  color: #64748b;
-  font-size: 13px;
+.recipe-tags {
+  display: flex;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+
+.recipe-tags span {
+  padding: 3px 7px;
+  border-radius: 10px;
+  background: var(--wood-soft);
+  color: #9a714c;
+  font-size: 12px;
+}
+
+.recipe-meta {
+  display: flex;
+  gap: 12px;
+  margin-top: auto;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.recipe-meta span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .create-recipe {
   position: fixed;
   right: 20px;
   bottom: max(20px, env(safe-area-inset-bottom));
-  min-width: 126px;
-  box-shadow: 0 8px 18px rgba(37, 99, 235, 0.28);
+  min-width: 124px;
+  box-shadow: 0 2px 10px rgba(44, 51, 56, 0.08);
 }
 </style>
+
 
 ===== D:\work\codex_data\my\my-food\frontend\src\views\PlanManagePage.vue =====
 <script setup>
@@ -1418,9 +2633,9 @@ async function saveName(name) {
     if (editorMode.value === 'create') await store.createPlan(name)
     else await store.renamePlan(editingPlan.value.id, name)
     editorVisible.value = false
-    showSuccessToast(editorMode.value === 'create' ? '鏂规宸插垱寤? : '鍚嶇О宸叉洿鏂?)
+    showSuccessToast(editorMode.value === 'create' ? '方案已创建' : '名称已更新')
   } catch (error) {
-    showFailToast(error.message || '鎿嶄綔澶辫触')
+    showFailToast(error.message || '操作失败')
   }
 }
 
@@ -1429,15 +2644,16 @@ async function selectPlan(plan) {
     await store.selectPlan(plan.id)
     router.replace('/')
   } catch (error) {
-    showFailToast(error.message || '鍒囨崲澶辫触')
+    showFailToast(error.message || '切换失败')
   }
 }
 
 async function clearPlan(plan) {
   try {
-    await showConfirmDialog({ title: '娓呯┖鏂规', message: `灏嗗垹闄も€?{plan.name}鈥濅腑鐨勫叏閮ㄨ彍璋卞拰鍥剧墖锛屾鎿嶄綔鏃犳硶鎭㈠銆俙, confirmButtonText: '娓呯┖' })
+    const recipeCount = await store.getPlanRecipeCount(plan.id)
+    await showConfirmDialog({ title: '清空方案', message: `“${plan.name}”中共有 ${recipeCount} 道菜谱，将同时删除关联图片。此操作无法恢复。`, confirmButtonText: '清空' })
     await store.clearPlan(plan.id)
-    showSuccessToast('鏂规宸叉竻绌?)
+    showSuccessToast('方案已清空')
   } catch (error) {
     if (error?.message) showFailToast(error.message)
   }
@@ -1445,9 +2661,10 @@ async function clearPlan(plan) {
 
 async function deletePlan(plan) {
   try {
-    await showConfirmDialog({ title: '鍒犻櫎鏂规', message: `灏嗗垹闄も€?{plan.name}鈥濆強鍏跺叏閮ㄥ垎绫汇€佽彍璋卞拰鍥剧墖锛屾鎿嶄綔鏃犳硶鎭㈠銆俙, confirmButtonText: '鍒犻櫎' })
+    const recipeCount = await store.getPlanRecipeCount(plan.id)
+    await showConfirmDialog({ title: '删除方案', message: `“${plan.name}”中共有 ${recipeCount} 道菜谱，将同时删除全部分类和关联图片。此操作无法恢复。`, confirmButtonText: '删除' })
     await store.deletePlan(plan.id)
-    showSuccessToast('鏂规宸插垹闄?)
+    showSuccessToast('方案已删除')
   } catch (error) {
     if (error?.message) showFailToast(error.message)
   }
@@ -1457,8 +2674,8 @@ async function deletePlan(plan) {
 <template>
   <section class="page">
     <header class="page-header manage-header">
-      <van-nav-bar title="鏂规绠＄悊" left-text="杩斿洖" left-arrow @click-left="router.back()" />
-      <p class="page-subtitle">姣忎釜鏂规淇濆瓨涓€缁勭嫭绔嬬殑鑿滆氨鍜屽垎绫?/p>
+      <van-nav-bar title="方案管理" left-text="返回" left-arrow @click-left="router.back()" />
+      <p class="page-subtitle">每个方案保存一组独立的菜谱和分类</p>
     </header>
 
     <section class="surface">
@@ -1467,14 +2684,14 @@ async function deletePlan(plan) {
           v-for="plan in store.state.plans"
           :key="plan.id"
           :title="plan.name"
-          :label="plan.id === store.state.selectedPlanId ? '褰撳墠浣跨敤涓? : '鐐瑰嚮鍒囨崲鍒版鏂规'"
+          :label="plan.id === store.state.selectedPlanId ? '当前使用中' : '点击切换到此方案'"
           is-link
           @click="selectPlan(plan)"
         >
           <template #right-icon>
             <div class="plan-actions" @click.stop>
-              <van-button size="small" plain type="primary" @click="openRename(plan)">鏀瑰悕</van-button>
-              <van-button size="small" plain type="danger" :disabled="!canDeletePlans" @click="deletePlan(plan)">鍒犻櫎</van-button>
+              <van-button size="small" plain type="primary" @click="openRename(plan)">改名</van-button>
+              <van-button size="small" plain type="danger" :disabled="!canDeletePlans" @click="deletePlan(plan)">删除</van-button>
             </div>
           </template>
         </van-cell>
@@ -1482,18 +2699,18 @@ async function deletePlan(plan) {
     </section>
 
     <section v-if="store.currentPlan.value" class="surface">
-      <van-cell title="娓呯┖褰撳墠鏂规" label="淇濈暀鏂规鍜屽垎绫伙紝鍒犻櫎鍏ㄩ儴鑿滆氨鍜屽浘鐗? is-link @click="clearPlan(store.currentPlan.value)" />
+      <van-cell title="清空当前方案" label="保留方案和分类，删除全部菜谱和图片" is-link @click="clearPlan(store.currentPlan.value)" />
     </section>
 
     <div class="page-actions safe-area-bottom">
-      <van-button block type="primary" icon="plus" @click="openCreate">鏂板缓鏂规</van-button>
+      <van-button block type="primary" icon="plus" @click="openCreate">新建方案</van-button>
     </div>
 
     <NameEditorPopup
       v-model:show="editorVisible"
-      :title="editorMode === 'create' ? '鏂板缓鏂规' : '閲嶅懡鍚嶆柟妗?"
+      :title="editorMode === 'create' ? '新建方案' : '重命名方案'"
       :initial-value="editingPlan?.name || ''"
-      placeholder="杈撳叆鏂规鍚嶇О"
+      placeholder="输入方案名称"
       @submit="saveName"
     />
   </section>
@@ -1501,7 +2718,7 @@ async function deletePlan(plan) {
 
 <style scoped>
 .manage-header {
-  padding: 0 0 12px;
+  padding: 0 0 14px;
 }
 
 .manage-header :deep(.van-nav-bar) {
@@ -1517,10 +2734,885 @@ async function deletePlan(plan) {
   gap: 8px;
 }
 
+.plan-actions :deep(.van-button) {
+  border-radius: 16px;
+}
+
+.surface :deep(.van-cell) {
+  padding: 15px 14px;
+}
+
+.surface :deep(.van-cell__title) {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.surface :deep(.van-cell__label) {
+  margin-top: 4px;
+  color: var(--text-secondary);
+}
+
 .page-actions {
-  margin: 20px 16px 0;
+  margin: 22px 20px 0;
+}
+
+.page-actions :deep(.van-button) {
+  min-height: 44px;
+  border-radius: 22px;
 }
 </style>
+
+
+===== D:\work\codex_data\my\my-food\frontend\src\views\RecipeDetailPage.vue =====
+<script setup>
+import { computed, onMounted, ref } from 'vue'
+import { showConfirmDialog, showFailToast, showSuccessToast, showToast } from 'vant'
+import { useRoute, useRouter } from 'vue-router'
+import { imageUrl } from '../utils/bridge'
+import { useAppStore } from '../stores/app'
+
+const route = useRoute()
+const router = useRouter()
+const store = useAppStore()
+const loading = ref(true)
+const deleting = ref(false)
+const detail = ref(null)
+const difficultyLabels = ['简单', '较易', '普通', '较难', '困难']
+
+const recipe = computed(() => detail.value?.recipe || null)
+const categoryName = computed(() => {
+  if (!recipe.value) return ''
+  return store.state.categories.find((category) => category.id === recipe.value.categoryId)?.name || '未分类'
+})
+const difficultyLabel = computed(() => difficultyLabels[(recipe.value?.difficulty || 3) - 1] || '普通')
+
+function formatTimer(seconds) {
+  const totalSeconds = Number(seconds) || 0
+  const hours = Math.floor(totalSeconds / 3600)
+  const minutes = Math.floor((totalSeconds % 3600) / 60)
+  const remainingSeconds = totalSeconds % 60
+  if (!hours && minutes && !remainingSeconds) {
+    return `预设 ${minutes} 分钟`
+  }
+  const parts = []
+  if (hours) parts.push(`${hours} 小时`)
+  if (minutes) parts.push(`${minutes} 分`)
+  if (remainingSeconds) parts.push(`${remainingSeconds} 秒`)
+  return `预设 ${parts.join(' ') || '0 秒'}`
+}
+
+async function load() {
+  loading.value = true
+  try {
+    if (!store.state.initialized) await store.refresh()
+    detail.value = await store.getRecipeDetail(Number(route.params.id))
+  } catch (error) {
+    showFailToast(error.message || '加载菜谱失败')
+    router.replace('/')
+  } finally {
+    loading.value = false
+  }
+}
+
+async function deleteRecipe() {
+  if (!recipe.value || deleting.value || detail.value.cooking) return
+  try {
+    await showConfirmDialog({ title: '删除菜谱', message: `将删除“${recipe.value.title}”及其食材、步骤和图片，此操作无法恢复。`, confirmButtonText: '删除' })
+    deleting.value = true
+    await store.deleteRecipe(recipe.value.id)
+    showSuccessToast('菜谱已删除')
+    router.replace('/')
+  } catch (error) {
+    if (error?.message) showFailToast(error.message)
+  } finally {
+    deleting.value = false
+  }
+}
+
+function startCooking() {
+  showToast('制作会话与倒计时将在下一阶段接入')
+}
+
+onMounted(load)
+</script>
+
+<template>
+  <section class="page recipe-detail-page">
+    <van-nav-bar title="菜谱详情" left-text="返回" left-arrow @click-left="router.back()" />
+    <van-loading v-if="loading" class="page-loading" vertical>正在加载菜谱</van-loading>
+    <template v-else-if="recipe">
+      <section class="hero-media">
+        <img v-if="recipe.coverImage" :src="imageUrl(recipe.coverImage)" :alt="recipe.title">
+        <div v-else class="cover-placeholder">
+          <van-icon name="photo-o" size="38" />
+          <span>蓝味食笺</span>
+        </div>
+      </section>
+
+      <section class="recipe-header">
+        <h1>{{ recipe.title }}</h1>
+        <div class="recipe-tags">
+          <span>{{ categoryName }}</span>
+          <span>{{ difficultyLabel }}</span>
+          <span v-if="recipe.cookTime">{{ recipe.cookTime }} 分钟</span>
+        </div>
+        <p v-if="recipe.notes" class="notes">{{ recipe.notes }}</p>
+      </section>
+
+      <section v-if="detail.ingredients.length" class="detail-section">
+        <h2>食材</h2>
+        <div class="ingredient-note">
+          <div v-for="ingredient in detail.ingredients" :key="ingredient.id" class="ingredient-line">
+            <span>{{ ingredient.name }}</span>
+            <i></i>
+            <span>{{ ingredient.amount || '适量' }}</span>
+          </div>
+        </div>
+      </section>
+
+      <section class="detail-section steps-section">
+        <h2>步骤</h2>
+        <article v-for="step in detail.steps" :key="step.id" class="step-card">
+          <div class="step-number">{{ String(step.stepNumber).padStart(2, '0') }}</div>
+          <div class="step-content">
+            <p>{{ step.description }}</p>
+            <img v-if="step.stepImage" :src="imageUrl(step.stepImage)" :alt="`第${step.stepNumber}步图片`">
+            <span v-if="step.timerSeconds" class="timer-badge">{{ formatTimer(step.timerSeconds) }}</span>
+          </div>
+        </article>
+      </section>
+
+      <section v-if="detail.cooking" class="cooking-lock">正在制作中，暂不可编辑或删除。</section>
+    </template>
+
+    <footer v-if="recipe" class="recipe-actions safe-area-bottom">
+      <van-button block type="primary" @click="startCooking">开始制作</van-button>
+      <div class="secondary-actions">
+        <van-button plain type="primary" :disabled="detail.cooking" @click="router.push(`/recipe/${recipe.id}/edit`)">编辑</van-button>
+        <van-button plain type="danger" :loading="deleting" :disabled="detail.cooking" @click="deleteRecipe">删除</van-button>
+      </div>
+    </footer>
+  </section>
+</template>
+
+<style scoped>
+.recipe-detail-page {
+  padding-bottom: 148px;
+}
+
+.hero-media {
+  height: 230px;
+  background: linear-gradient(145deg, #eef3f5, #dce8eb);
+}
+
+.hero-media img,
+.cover-placeholder {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.cover-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--brand-color);
+  font-size: 14px;
+}
+
+.recipe-header,
+.detail-section {
+  margin: 16px 20px;
+}
+
+.recipe-header {
+  margin-top: -18px;
+  position: relative;
+  padding: 20px;
+  border: 1px solid var(--hairline-border);
+  border-radius: 14px;
+  background: var(--card-background);
+  box-shadow: var(--card-shadow);
+}
+
+.recipe-header h1 {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 24px;
+  line-height: 34px;
+}
+
+.recipe-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.recipe-tags span,
+.timer-badge {
+  padding: 4px 8px;
+  border-radius: 12px;
+  background: var(--wood-soft);
+  color: #9a714c;
+  font-size: 12px;
+}
+
+.notes {
+  margin: 14px 0 0;
+  color: var(--text-secondary);
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+
+.detail-section h2 {
+  margin: 0 0 9px;
+  color: var(--text-primary);
+  font-size: 18px;
+}
+
+.ingredient-note {
+  padding: 6px 14px;
+  border: 1px solid #ebe3d8;
+  border-radius: 14px;
+  background: #f5f2ec;
+}
+
+.ingredient-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-height: 40px;
+  color: var(--text-primary);
+  font-size: 14px;
+}
+
+.ingredient-line i {
+  min-width: 16px;
+  flex: 1;
+  border-bottom: 1px dashed #cfc5b7;
+}
+
+.ingredient-line span:last-child {
+  color: var(--text-secondary);
+}
+
+.step-card {
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr);
+  gap: 12px;
+  margin-bottom: 14px;
+  padding: 14px;
+  border: 1px solid var(--hairline-border);
+  border-radius: 14px;
+  background: var(--card-background);
+  box-shadow: var(--card-shadow);
+}
+
+.step-number {
+  display: flex;
+  width: 38px;
+  height: 32px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  background: var(--brand-color);
+  color: #ffffff;
+  font-weight: 700;
+}
+
+.step-content p {
+  margin: 4px 0 11px;
+  color: var(--text-primary);
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+
+.step-content img {
+  display: block;
+  width: 100%;
+  max-height: 260px;
+  margin-bottom: 8px;
+  border-radius: 10px;
+  object-fit: cover;
+}
+
+.cooking-lock {
+  margin: 16px;
+  padding: 12px;
+  border: 1px solid #d6e2e6;
+  border-radius: 12px;
+  background: var(--brand-soft);
+  color: var(--brand-color);
+  font-size: 14px;
+}
+
+.recipe-actions {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 2;
+  padding: 12px 20px 0;
+  border-top: 1px solid var(--hairline-border);
+  background: var(--card-background);
+}
+
+.secondary-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.recipe-actions :deep(.van-button) {
+  min-height: 42px;
+  border-radius: 21px;
+}
+
+.recipe-actions :deep(.van-button--primary) {
+  background: var(--brand-color);
+  border-color: var(--brand-color);
+}
+</style>
+
+
+===== D:\work\codex_data\my\my-food\frontend\src\views\RecipeEditPage.vue =====
+<script setup>
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
+import { showConfirmDialog, showFailToast, showSuccessToast } from 'vant'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
+import { imageUrl } from '../utils/bridge'
+import { useAppStore } from '../stores/app'
+
+const route = useRoute()
+const router = useRouter()
+const store = useAppStore()
+const loading = ref(true)
+const saving = ref(false)
+const dirty = ref(false)
+const categoryPickerVisible = ref(false)
+const loaded = ref(false)
+const pickedImageFileNames = new Set()
+const discardedImageFileNames = new Set()
+
+const form = reactive({
+  id: 0,
+  planId: 0,
+  categoryId: 0,
+  title: '',
+  coverImage: null,
+  cookTime: '',
+  difficulty: 3,
+  notes: '',
+  ingredients: [{ name: '', amount: '' }],
+  steps: [{ description: '', stepImage: null, timerMinutes: '', timerSecondPart: '' }]
+})
+
+const isEdit = computed(() => Boolean(route.params.id))
+const pageTitle = computed(() => isEdit.value ? '编辑菜谱' : '新建菜谱')
+const difficultyOptions = [
+  { value: 1, label: '简单' },
+  { value: 2, label: '较易' },
+  { value: 3, label: '普通' },
+  { value: 4, label: '较难' },
+  { value: 5, label: '困难' }
+]
+const selectedCategory = computed(() => store.state.categories.find((item) => item.id === form.categoryId)
+  || store.state.categories.find((item) => item.system)
+  || null)
+
+function createEmptyStep() {
+  return { description: '', stepImage: null, timerMinutes: '', timerSecondPart: '' }
+}
+
+function applyDetail(detail) {
+  const recipe = detail.recipe
+  form.id = recipe.id
+  form.planId = recipe.planId
+  form.categoryId = recipe.categoryId
+  form.title = recipe.title || ''
+  form.coverImage = recipe.coverImage || null
+  form.cookTime = recipe.cookTime || ''
+  form.difficulty = recipe.difficulty || 3
+  form.notes = recipe.notes || ''
+  form.ingredients = detail.ingredients.length
+    ? detail.ingredients.map((item) => ({ name: item.name || '', amount: item.amount || '' }))
+    : [{ name: '', amount: '' }]
+  form.steps = detail.steps.map((item) => ({
+    description: item.description || '',
+    stepImage: item.stepImage || null,
+    timerMinutes: item.timerSeconds ? Math.floor(item.timerSeconds / 60) : '',
+    timerSecondPart: item.timerSeconds ? item.timerSeconds % 60 : ''
+  }))
+  if (!form.steps.length) form.steps = [createEmptyStep()]
+}
+
+async function load() {
+  loading.value = true
+  try {
+    if (!store.state.initialized) await store.refresh()
+    if (isEdit.value) {
+      const detail = await store.getRecipeDetail(Number(route.params.id))
+      if (detail.cooking) {
+        showFailToast('正在制作的菜谱不可编辑')
+        router.replace(`/recipe/${route.params.id}`)
+        return
+      }
+      applyDetail(detail)
+    } else {
+      form.planId = store.state.selectedPlanId
+      const requestedCategoryId = Number(route.query.categoryId || 0)
+      if (store.state.categories.some((item) => item.id === requestedCategoryId && !item.system)) {
+        form.categoryId = requestedCategoryId
+      } else {
+        form.categoryId = store.state.categories.find((item) => item.system)?.id || 0
+      }
+    }
+    await nextTick()
+    loaded.value = true
+    dirty.value = false
+  } catch (error) {
+    showFailToast(error.message || '加载菜谱失败')
+    router.replace('/')
+  } finally {
+    loading.value = false
+  }
+}
+
+function addIngredient() {
+  form.ingredients.push({ name: '', amount: '' })
+}
+
+function removeIngredient(index) {
+  form.ingredients.splice(index, 1)
+}
+
+function addStep() {
+  form.steps.push(createEmptyStep())
+}
+
+function removeStep(index) {
+  if (form.steps.length === 1) {
+    showFailToast('至少保留一个步骤')
+    return
+  }
+  form.steps.splice(index, 1)
+}
+
+async function chooseCoverImage() {
+  try {
+    const result = await store.pickAndCompressImage()
+    if (!result?.cancelled) {
+      markReplacedPickedImage(form.coverImage)
+      pickedImageFileNames.add(result.fileName)
+      form.coverImage = result.fileName
+    }
+  } catch (error) {
+    showFailToast(error.message || '选择图片失败')
+  }
+}
+
+async function chooseStepImage(step) {
+  try {
+    const result = await store.pickAndCompressImage()
+    if (!result?.cancelled) {
+      markReplacedPickedImage(step.stepImage)
+      pickedImageFileNames.add(result.fileName)
+      step.stepImage = result.fileName
+    }
+  } catch (error) {
+    showFailToast(error.message || '选择图片失败')
+  }
+}
+
+function markReplacedPickedImage(fileName) {
+  if (fileName && pickedImageFileNames.has(fileName)) {
+    discardedImageFileNames.add(fileName)
+  }
+}
+
+function removeCoverImage() {
+  markReplacedPickedImage(form.coverImage)
+  form.coverImage = null
+}
+
+function removeStepImage(step) {
+  markReplacedPickedImage(step.stepImage)
+  step.stepImage = null
+}
+
+async function cleanPendingImages(includeAllPickedImages) {
+  if (includeAllPickedImages) {
+    pickedImageFileNames.forEach((fileName) => discardedImageFileNames.add(fileName))
+  }
+  if (!discardedImageFileNames.size) {
+    return
+  }
+  try {
+    await store.refresh()
+    discardedImageFileNames.clear()
+    pickedImageFileNames.clear()
+  } catch {
+    // 下次启动时原生层仍会执行全量孤儿图片清理。
+  }
+}
+
+function optionalInteger(value, fieldName, min, max) {
+  if (value === '' || value === null || value === undefined) return null
+  const number = Number(value)
+  if (!Number.isInteger(number) || number < min || number > max) {
+    throw new Error(`${fieldName}需在${min}至${max}之间`)
+  }
+  return number
+}
+
+function buildRequest() {
+  const title = String(form.title || '').trim()
+  if (!title) throw new Error('菜谱名称不能为空')
+  if (title.length > 60) throw new Error('菜谱名称不能超过60字')
+  const cookTime = optionalInteger(form.cookTime, '用时', 1, 1440)
+  const steps = form.steps.map((step) => {
+    const description = String(step.description || '').trim()
+    if (!description) throw new Error('步骤描述不能为空')
+    if (description.length > 1000) throw new Error('步骤描述不能超过1000字')
+    const minutes = step.timerMinutes === '' ? 0 : optionalInteger(step.timerMinutes, '步骤计时分钟', 0, 1440)
+    const seconds = step.timerSecondPart === '' ? 0 : optionalInteger(step.timerSecondPart, '步骤计时秒数', 0, 59)
+    const timerSeconds = minutes * 60 + seconds
+    if (timerSeconds > 86400) throw new Error('步骤计时不能超过24小时')
+    return {
+      description,
+      stepImage: step.stepImage,
+      timerSeconds: timerSeconds || null
+    }
+  })
+  return {
+    id: form.id,
+    planId: form.planId,
+    categoryId: form.categoryId,
+    title,
+    coverImage: form.coverImage,
+    cookTime,
+    difficulty: form.difficulty,
+    notes: String(form.notes || '').trim(),
+    ingredients: form.ingredients.map((item) => ({ name: item.name, amount: item.amount })),
+    steps
+  }
+}
+
+async function save() {
+  if (saving.value) return
+  try {
+    const request = buildRequest()
+    saving.value = true
+    const detail = await store.saveRecipe(request)
+    await cleanPendingImages(false)
+    dirty.value = false
+    showSuccessToast('菜谱已保存')
+    router.replace(`/recipe/${detail.recipe.id}`)
+  } catch (error) {
+    showFailToast(error.message || '保存失败')
+  } finally {
+    saving.value = false
+  }
+}
+
+function chooseCategory(category) {
+  form.categoryId = category.id
+  categoryPickerVisible.value = false
+}
+
+function goBack() {
+  router.back()
+}
+
+watch(form, () => {
+  if (loaded.value) dirty.value = true
+}, { deep: true })
+
+onBeforeRouteLeave(async () => {
+  if (!dirty.value || saving.value) return true
+  try {
+    await showConfirmDialog({ title: '放弃编辑', message: '尚未保存的内容将丢失，确定返回吗？', confirmButtonText: '放弃' })
+    await cleanPendingImages(true)
+    return true
+  } catch {
+    return false
+  }
+})
+
+onMounted(load)
+</script>
+
+<template>
+  <section class="page recipe-edit-page">
+    <van-nav-bar :title="pageTitle" left-text="返回" left-arrow @click-left="goBack">
+      <template #right>
+        <van-button class="save-button" size="small" type="primary" :loading="saving" @click="save">保存</van-button>
+      </template>
+    </van-nav-bar>
+
+    <van-loading v-if="loading" class="page-loading" vertical>正在加载菜谱</van-loading>
+    <template v-else>
+      <section class="edit-section section-card basics-card">
+        <div class="cover-section">
+          <img v-if="form.coverImage" class="cover-preview" :src="imageUrl(form.coverImage)" alt="菜谱封面">
+          <div v-else class="cover-placeholder">
+            <van-icon name="photo-o" size="32" />
+            <span>蓝味食笺</span>
+          </div>
+          <div class="cover-actions">
+            <van-button size="small" plain type="primary" @click="chooseCoverImage">{{ form.coverImage ? '替换封面' : '选择封面' }}</van-button>
+            <van-button v-if="form.coverImage" size="small" plain type="danger" @click="removeCoverImage">删除封面</van-button>
+          </div>
+        </div>
+        <van-cell-group>
+          <van-field v-model="form.title" label="菜谱名称" placeholder="输入菜谱名称" maxlength="60" show-word-limit required />
+          <van-cell title="分类" :value="selectedCategory?.name || '未分类'" is-link @click="categoryPickerVisible = true" />
+          <van-field v-model="form.cookTime" label="用时" type="digit" placeholder="可不填，1 至 1440 分钟">
+            <template #button>分钟</template>
+          </van-field>
+        </van-cell-group>
+        <div class="difficulty-block">
+          <h2>难度</h2>
+          <div class="difficulty-options">
+            <button
+              v-for="option in difficultyOptions"
+              :key="option.value"
+              class="difficulty-option"
+              :class="{ active: form.difficulty === option.value }"
+              type="button"
+              @click="form.difficulty = option.value"
+            >
+              {{ option.label }}
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section class="edit-section section-card">
+        <div class="section-heading">
+          <h2>食材</h2>
+          <van-button size="small" plain type="primary" icon="plus" @click="addIngredient">添加</van-button>
+        </div>
+        <div v-for="(ingredient, index) in form.ingredients" :key="index" class="ingredient-row">
+          <van-field v-model="ingredient.name" placeholder="食材名称" />
+          <van-field v-model="ingredient.amount" placeholder="用量（可选）" />
+          <van-button icon="delete-o" plain type="danger" aria-label="删除食材" @click="removeIngredient(index)" />
+        </div>
+      </section>
+
+      <section class="edit-section section-card steps-section">
+        <div class="section-heading">
+          <h2>步骤</h2>
+          <van-button size="small" plain type="primary" icon="plus" @click="addStep">添加步骤</van-button>
+        </div>
+        <article v-for="(step, index) in form.steps" :key="index" class="step-editor">
+          <div class="step-heading">
+            <strong>第 {{ index + 1 }} 步</strong>
+            <van-button icon="delete-o" plain type="danger" size="small" aria-label="删除步骤" @click="removeStep(index)" />
+          </div>
+          <van-field v-model="step.description" type="textarea" autosize maxlength="1000" show-word-limit placeholder="输入步骤描述" />
+          <div class="step-image-row">
+            <img v-if="step.stepImage" class="step-image-preview" :src="imageUrl(step.stepImage)" alt="步骤图片">
+            <div class="step-image-actions">
+              <van-button size="small" plain type="primary" @click="chooseStepImage(step)">{{ step.stepImage ? '替换步骤图' : '添加步骤图' }}</van-button>
+              <van-button v-if="step.stepImage" size="small" plain type="danger" @click="removeStepImage(step)">删除图片</van-button>
+            </div>
+          </div>
+          <div class="timer-fields">
+            <van-field v-model="step.timerMinutes" type="digit" label="预设计时" placeholder="分钟" />
+            <van-field v-model="step.timerSecondPart" type="digit" label="" placeholder="秒" />
+          </div>
+        </article>
+      </section>
+
+      <section class="edit-section section-card notes-card">
+        <h2>私房心得</h2>
+        <van-field v-model="form.notes" type="textarea" autosize placeholder="写下这道菜的小心得（可选）" />
+      </section>
+    </template>
+
+    <van-popup v-model:show="categoryPickerVisible" position="bottom" round>
+      <section class="category-picker safe-area-bottom">
+        <h2>选择分类</h2>
+        <van-cell
+          v-for="category in store.state.categories"
+          :key="category.id"
+          :title="category.name"
+          :value="form.categoryId === category.id ? '已选择' : ''"
+          is-link
+          @click="chooseCategory(category)"
+        />
+      </section>
+    </van-popup>
+  </section>
+</template>
+
+<style scoped>
+.recipe-edit-page {
+  padding-bottom: 34px;
+}
+
+.save-button {
+  min-width: 56px;
+}
+
+.edit-section {
+  margin: 14px 20px;
+}
+
+.edit-section h2 {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 17px;
+}
+
+.section-card {
+  padding: 14px;
+  border: 1px solid var(--hairline-border);
+  border-radius: 14px;
+  background: var(--card-background);
+  box-shadow: var(--card-shadow);
+}
+
+.cover-section {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 108px;
+  margin-bottom: 12px;
+}
+
+.cover-preview,
+.cover-placeholder {
+  width: 100px;
+  height: 100px;
+  border-radius: 10px;
+}
+
+.cover-preview {
+  object-fit: cover;
+}
+
+.cover-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: var(--brand-soft);
+  color: var(--brand-color);
+  font-size: 12px;
+}
+
+.cover-actions,
+.step-image-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.difficulty-options {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.difficulty-option {
+  min-height: 36px;
+  border: 1px solid var(--hairline-border);
+  border-radius: 18px;
+  background: var(--card-background);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.difficulty-option.active {
+  border-color: var(--brand-color);
+  background: var(--brand-color);
+  color: #ffffff;
+}
+
+.section-heading,
+.step-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.difficulty-block {
+  padding: 14px 2px 0;
+}
+
+.ingredient-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 42px;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 6px;
+  border: 1px solid var(--hairline-border);
+  border-radius: 10px;
+  background: #fdfcfb;
+}
+
+.ingredient-row :deep(.van-cell) {
+  padding: 6px 0;
+}
+
+.ingredient-row :deep(.van-button) {
+  align-self: center;
+}
+
+.step-editor {
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--hairline-border);
+  border-radius: 10px;
+  background: #fdfcfb;
+}
+
+.step-image-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 0;
+}
+
+.step-image-preview {
+  width: 76px;
+  height: 76px;
+  border-radius: 8px;
+  object-fit: cover;
+}
+
+.timer-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.timer-fields :deep(.van-cell) {
+  padding: 8px 0;
+}
+
+.category-picker {
+  padding: 20px 0 0;
+}
+
+.notes-card :deep(.van-cell) {
+  padding: 10px 0 0;
+}
+
+.category-picker h2 {
+  margin: 0 20px 12px;
+  font-size: 18px;
+}
+</style>
+
 
 ===== D:\work\codex_data\my\my-food\frontend\src\App.vue =====
 <script setup>
@@ -1536,7 +3628,7 @@ async function initialize() {
   try {
     await store.refresh()
   } catch (error) {
-    loadError.value = error.message || '鏁版嵁鍔犺浇澶辫触'
+    loadError.value = error.message || '数据加载失败'
     showFailToast(loadError.value)
   }
 }
@@ -1547,9 +3639,9 @@ onMounted(initialize)
 <template>
   <van-config-provider theme="light">
     <main class="app-shell">
-      <van-loading v-if="!store.state.initialized && !loadError" class="page-loading" vertical>姝ｅ湪鍑嗗鑿滆氨鏈?/van-loading>
+      <van-loading v-if="!store.state.initialized && !loadError" class="page-loading" vertical>正在准备菜谱本</van-loading>
       <van-empty v-else-if="!store.state.initialized" class="page-loading" image="error" :description="loadError">
-        <van-button type="primary" size="small" @click="initialize">閲嶆柊鍔犺浇</van-button>
+        <van-button type="primary" size="small" @click="initialize">重新加载</van-button>
       </van-empty>
       <router-view v-else />
     </main>
