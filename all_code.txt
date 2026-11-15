@@ -4130,10 +4130,7 @@ public class MainActivity extends AppCompatActivity {
                 .setNegativeButton("取消", (dialog, which) -> exitConfirmationVisible = false)
                 .setPositiveButton("关闭", (dialog, which) -> {
                     exitConfirmationVisible = false;
-                    if (systemBackCallback != null) {
-                        systemBackCallback.setEnabled(false);
-                    }
-                    getOnBackPressedDispatcher().onBackPressed();
+                    finishAndRemoveTask();
                 })
                 .setOnCancelListener(dialog -> exitConfirmationVisible = false)
                 .show();
