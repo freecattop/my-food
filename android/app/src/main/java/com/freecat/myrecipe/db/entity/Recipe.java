@@ -23,4 +23,6 @@ public class Recipe {
     public int difficulty;
     public String notes;
     public long updatedAt;
+    public int cookCount;
+    public Long lastCookedAt;
 }

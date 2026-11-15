@@ -3,12 +3,19 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { showConfirmDialog, showFailToast, showToast } from 'vant'
 import { onBeforeRouteLeave, useRouter } from 'vue-router'
 import { imageUrl } from '../utils/bridge'
+import { getFinishCookingQuote, getStartCookingQuote } from '../utils/warmQuotes'
 import { useAppStore } from '../stores/app'
 
 const router = useRouter()
 const store = useAppStore()
 const loading = ref(true)
 const savingProgress = ref(false)
+const finishDialogVisible = ref(false)
+const recordCount = ref(true)
+const reviewNote = ref('')
+const finishing = ref(false)
+const startCookingQuote = ref('')
+const quoteVisible = ref(true)
 
 const cooking = computed(() => store.state.activeCooking)
 const detail = computed(() => cooking.value?.recipeDetail || null)
@@ -102,15 +109,30 @@ async function startStepTimer(step) {
   }
 }
 
+function requestFinishCooking() {
+  recordCount.value = true
+  reviewNote.value = ''
+  finishDialogVisible.value = true
+}
+
 async function finishCooking() {
+  if (finishing.value) return
+  finishing.value = true
   try {
-    await showConfirmDialog({ title: '结束制作', message: '结束后将清空本次勾选进度与倒计时。', confirmButtonText: '结束制作' })
     const recipeId = recipe.value?.id
-    await store.finishCooking()
+    const recipeTitle = recipe.value?.title || '这道菜'
+    const nextCookCount = Number(recipe.value?.cookCount || 0) + 1
+    await store.finishCooking(recordCount.value, reviewNote.value)
     await store.setKeepScreenOn(false)
+    if (recordCount.value) {
+      showToast({ message: getFinishCookingQuote(recipeTitle, nextCookCount), duration: 3500 })
+    }
+    finishDialogVisible.value = false
     router.replace(recipeId ? `/recipe/${recipeId}` : '/')
   } catch (error) {
     if (error?.message) showFailToast(error.message)
+  } finally {
+    finishing.value = false
   }
 }
 
@@ -141,6 +163,7 @@ async function acknowledgeTimer() {
 }
 
 onMounted(async () => {
+  startCookingQuote.value = getStartCookingQuote()
   try {
     await store.setKeepScreenOn(true)
     await refreshCooking()
@@ -169,10 +192,14 @@ onBeforeRouteLeave(async () => {
 <template>
   <section class="page cooking-page">
     <van-nav-bar :title="recipe?.title || '制作中'" left-arrow @click-left="router.back()">
-      <template #right><button class="finish-link" type="button" @click="finishCooking">结束制作</button></template>
+      <template #right><button class="finish-link" type="button" @click="requestFinishCooking">结束制作</button></template>
     </van-nav-bar>
     <van-loading v-if="loading" class="page-loading" vertical>正在准备制作页</van-loading>
     <template v-else-if="detail">
+      <section v-if="quoteVisible && startCookingQuote" class="warm-quote-card">
+        <p>{{ startCookingQuote }}</p>
+        <button type="button" aria-label="关闭暖心提示" @click="quoteVisible = false"><van-icon name="cross" /></button>
+      </section>
       <section v-if="detail.ingredients.length" class="cooking-section ingredients-card">
         <h2>备料核对</h2>
         <button
@@ -220,12 +247,23 @@ onBeforeRouteLeave(async () => {
         </div>
       </template>
     </footer>
+    <van-dialog v-model:show="finishDialogVisible" title="结束制作" show-cancel-button confirm-button-text="结束制作" :confirm-button-loading="finishing" :close-on-click-overlay="false" @confirm="finishCooking">
+      <section class="finish-dialog-content">
+        <p>结束后会清空本次勾选进度与倒计时。</p>
+        <p class="finish-thanks">辛苦啦，完成这一餐后也别忘了给自己留一份热乎的。</p>
+        <van-checkbox v-model="recordCount" checked-color="var(--brand-color)">本次已完成烹饪（做菜次数 +1）</van-checkbox>
+        <van-field v-model="reviewNote" type="textarea" rows="3" maxlength="200" show-word-limit label="下厨复盘" placeholder="一句话下厨复盘（选填，如：少放半勺盐刚刚好）" />
+      </section>
+    </van-dialog>
   </section>
 </template>
 
 <style scoped>
 .cooking-page { padding-bottom: 156px; }
 .finish-link { border: 0; background: transparent; color: #9a714c; font-size: 14px; }
+.warm-quote-card { display: flex; margin: 14px 20px 0; padding: 11px 12px; align-items: flex-start; gap: 9px; border: 1px solid #ead9c7; border-radius: 12px; background: #f5efe8; color: #8c6239; }
+.warm-quote-card p { flex: 1; margin: 0; font-size: 13px; line-height: 1.65; }
+.warm-quote-card button { display: inline-flex; width: 24px; height: 24px; flex: 0 0 auto; align-items: center; justify-content: center; border: 0; border-radius: 50%; background: transparent; color: #8c6239; }
 .cooking-section { margin: 16px 20px; }
 .cooking-section h2 { margin: 0 0 10px; color: var(--text-primary); font-size: 18px; }
 .ingredients-card { padding: 14px; border: 1px solid #ebe3d8; border-radius: 14px; background: #f5f2ec; }
@@ -251,4 +289,9 @@ onBeforeRouteLeave(async () => {
 .timer-control > div { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .timer-control :deep(.van-button) { height: 44px; border-radius: 22px; }
 .timer-control :deep(.van-button--primary) { border-color: var(--brand-color); background: var(--brand-color); }
+.finish-dialog-content { padding: 0 20px 20px; }
+.finish-dialog-content p { margin: 0 0 13px; color: var(--text-secondary); font-size: 13px; }
+.finish-dialog-content .finish-thanks { padding: 8px 9px; border-radius: 9px; background: var(--wood-soft); color: #9a714c; line-height: 1.55; }
+.finish-dialog-content :deep(.van-checkbox) { margin-bottom: 13px; color: var(--text-primary); font-size: 14px; }
+.finish-dialog-content :deep(.van-field) { padding: 10px; border: 1px solid var(--hairline-border); border-radius: 10px; background: var(--page-background); }
 </style>

@@ -11,10 +11,17 @@ const importing = ref(false)
 const pickerVisible = ref(false)
 const importResult = ref(null)
 const targetPlanId = ref(0)
+const customRecipeTitle = ref('')
+const targetPlanRecipes = ref([])
 const preview = computed(() => store.state.importPreview)
 const isRecipe = computed(() => preview.value?.type === 'recipe')
 const typeLabel = computed(() => ({ recipe: '单菜谱分享', plan: '整方案分享', backup: '数据迁移包' }[preview.value?.type] || '导入包'))
 const targetPlanName = computed(() => store.state.plans.find((plan) => plan.id === targetPlanId.value)?.name || '请选择方案')
+const originalRecipeTitle = computed(() => preview.value?.recipeTitles?.[0] || '')
+const hasDuplicateTitle = computed(() => {
+  const title = customRecipeTitle.value.trim()
+  return Boolean(isRecipe.value && title && targetPlanRecipes.value.some((recipe) => String(recipe.title || '').trim() === title))
+})
 
 function formatDate(timestamp) {
   if (!timestamp) return '未知时间'
@@ -27,6 +34,10 @@ async function loadPreview() {
     if (!store.state.initialized) await store.refresh()
     if (!preview.value) await store.prepareImportFromPendingUri()
     targetPlanId.value = store.state.selectedPlanId
+    if (preview.value?.type === 'recipe') {
+      customRecipeTitle.value = originalRecipeTitle.value
+      await loadTargetPlanRecipes()
+    }
   } catch (error) {
     showFailToast(error.message || '读取导入包失败')
     router.replace('/data-share')
@@ -35,9 +46,26 @@ async function loadPreview() {
   }
 }
 
-function choosePlan(plan) {
+async function loadTargetPlanRecipes() {
+  if (!targetPlanId.value) {
+    targetPlanRecipes.value = []
+    return
+  }
+  try {
+    targetPlanRecipes.value = await store.searchRecipes(0, '', targetPlanId.value)
+  } catch {
+    targetPlanRecipes.value = []
+  }
+}
+
+async function choosePlan(plan) {
   targetPlanId.value = plan.id
   pickerVisible.value = false
+  await loadTargetPlanRecipes()
+}
+
+function restoreOriginalTitle() {
+  customRecipeTitle.value = originalRecipeTitle.value
 }
 
 async function commitImport() {
@@ -46,10 +74,18 @@ async function commitImport() {
     showFailToast('请选择目标方案')
     return
   }
+  if (isRecipe.value && !customRecipeTitle.value.trim()) {
+    showFailToast('菜谱名称不能为空')
+    return
+  }
   importing.value = true
   try {
     const importType = preview.value.type
-    const result = await store.commitImport(preview.value.previewToken, isRecipe.value ? targetPlanId.value : 0)
+    const result = await store.commitImport(
+      preview.value.previewToken,
+      isRecipe.value ? targetPlanId.value : 0,
+      isRecipe.value ? customRecipeTitle.value.trim() : ''
+    )
     if (importType === 'recipe') {
       showSuccessToast('菜谱已导入')
       router.replace(`/recipe/${result.recipeId}`)
@@ -119,8 +155,17 @@ onMounted(loadPreview)
 
       <section class="preview-card">
         <h2>菜谱预览</h2>
-        <p v-if="!preview.recipeTitles?.length" class="empty-copy">包内没有可显示的菜谱标题</p>
-        <van-cell v-for="title in preview.recipeTitles" :key="title" :title="title" icon="notes-o" />
+        <template v-if="isRecipe">
+          <van-field v-model="customRecipeTitle" label="菜谱名称" maxlength="60" show-word-limit clearable placeholder="输入自定义菜谱名称" />
+          <div class="title-actions">
+            <button v-if="customRecipeTitle !== originalRecipeTitle" type="button" @click="restoreOriginalTitle">恢复原名</button>
+            <p v-if="hasDuplicateTitle" class="duplicate-title-note"><van-icon name="info-o" />目标方案中已有同名菜谱，可修改名称以便区分</p>
+          </div>
+        </template>
+        <template v-else>
+          <p v-if="!preview.recipeTitles?.length" class="empty-copy">包内没有可显示的菜谱标题</p>
+          <van-cell v-for="title in preview.recipeTitles" :key="title" :title="title" icon="notes-o" />
+        </template>
       </section>
 
       <footer class="import-actions safe-area-bottom">
@@ -148,6 +193,11 @@ onMounted(loadPreview)
 .stats-grid strong { display: block; margin-bottom: 3px; color: var(--brand-color); font-size: 20px; }
 .target-card :deep(.van-cell) { padding: 8px 0; }
 .preview-card :deep(.van-cell) { padding: 12px 0; }
+.preview-card :deep(.van-field) { padding: 10px 0; }
+.title-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 5px; }
+.title-actions button { padding: 5px 8px; border: 0; border-radius: 12px; background: var(--brand-soft); color: var(--brand-color); font-size: 12px; }
+.title-actions .duplicate-title-note { display: inline-flex; align-items: flex-start; gap: 4px; margin: 0; color: #9a714c; font-size: 12px; line-height: 1.5; }
+.duplicate-title-note .van-icon { flex: 0 0 auto; margin-top: 2px; }
 .empty-copy { margin-bottom: 0; }
 .import-actions { position: fixed; right: 0; bottom: 0; left: 0; z-index: 3; padding: 14px 20px max(20px, calc(env(safe-area-inset-bottom) + 12px)); border-top: 1px solid var(--hairline-border); background: var(--card-background); }
 .import-actions :deep(.van-button), .result-card :deep(.van-button) { height: 44px; border-radius: 22px; }

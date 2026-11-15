@@ -17,6 +17,11 @@ const qrResult = ref(null)
 const detail = ref(null)
 const fridgeItems = ref([])
 const addingMissing = ref(false)
+const cookingLogs = ref([])
+const showAllCookingLogs = ref(false)
+const manualCookVisible = ref(false)
+const manualReviewNote = ref('')
+const manualCooking = ref(false)
 const difficultyLabels = ['简单', '较易', '普通', '较难', '困难']
 
 const recipe = computed(() => detail.value?.recipe || null)
@@ -31,6 +36,7 @@ const ingredientAvailability = computed(() => (detail.value?.ingredients || []).
   owned: fridgeItems.value.some((item) => ingredientMatches(ingredient.name, item.name))
 })))
 const missingIngredients = computed(() => ingredientAvailability.value.filter((item) => !item.owned))
+const displayedCookingLogs = computed(() => showAllCookingLogs.value ? cookingLogs.value : cookingLogs.value.slice(0, 3))
 
 function normalizeIngredientName(value) {
   const aliases = { 西红柿: '番茄', 蕃茄: '番茄', 小青菜: '青菜', 白菜: '青菜', 大葱: '葱', 生姜: '姜', 蒜头: '蒜' }
@@ -59,21 +65,55 @@ function formatTimer(seconds) {
   return `预设 ${parts.join(' ') || '0 秒'}`
 }
 
+function formatCookingDate(value) {
+  const date = new Date(Number(value || 0))
+  if (Number.isNaN(date.getTime())) return '日期未知'
+  return date.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+}
+
+function formatLastCooked(value) {
+  const timestamp = Number(value || 0)
+  if (!timestamp) return ''
+  const days = Math.floor((Date.now() - timestamp) / 86400000)
+  if (days <= 0) return '今天'
+  if (days === 1) return '昨天'
+  if (days < 30) return `${days} 天前`
+  return formatCookingDate(timestamp)
+}
+
 async function load() {
   loading.value = true
   try {
     if (!store.state.initialized) await store.refresh()
-    const [recipeDetail] = await Promise.all([
+    const [recipeDetail, logs] = await Promise.all([
       store.getRecipeDetail(Number(route.params.id)),
-      store.getCookingState()
+      store.getCookingState(),
+      store.getRecipeCookingLogs(Number(route.params.id))
     ])
     detail.value = recipeDetail
+    cookingLogs.value = logs || []
     fridgeItems.value = await store.listFridgeItems(recipeDetail.recipe.planId)
   } catch (error) {
     showFailToast(error.message || '加载菜谱失败')
     router.replace('/')
   } finally {
     loading.value = false
+  }
+}
+
+async function recordManualCook() {
+  if (!recipe.value || manualCooking.value) return
+  manualCooking.value = true
+  try {
+    detail.value = await store.recordManualCook(recipe.value.id, manualReviewNote.value)
+    cookingLogs.value = await store.getRecipeCookingLogs(recipe.value.id)
+    manualReviewNote.value = ''
+    manualCookVisible.value = false
+    showSuccessToast('已记入下厨档案')
+  } catch (error) {
+    showFailToast(error.message || '记录下厨次数失败')
+  } finally {
+    manualCooking.value = false
   }
 }
 
@@ -202,6 +242,24 @@ onMounted(load)
         <p v-if="recipe.notes" class="notes">{{ recipe.notes }}</p>
       </section>
 
+      <section class="cooking-profile-card">
+        <div class="profile-heading">
+          <div>
+            <h2>下厨档案</h2>
+            <p v-if="recipe.cookCount">已烹饪 {{ recipe.cookCount }} 次 · 最近一次：{{ formatLastCooked(recipe.lastCookedAt) }}</p>
+            <p v-else>尚未下厨制作过</p>
+          </div>
+          <button class="manual-cook-button" type="button" @click="manualCookVisible = true">+1 记一次</button>
+        </div>
+        <div v-if="displayedCookingLogs.length" class="cooking-log-list">
+          <article v-for="log in displayedCookingLogs" :key="log.id" class="cooking-log-item">
+            <span class="log-dot"></span>
+            <div><time>{{ formatCookingDate(log.cookedAt) }}</time><p>{{ log.reviewNote || '完成一次用心烹饪' }}</p></div>
+          </article>
+          <button v-if="cookingLogs.length > 3" class="show-all-logs" type="button" @click="showAllCookingLogs = !showAllCookingLogs">{{ showAllCookingLogs ? '收起记录' : '展开全部记录' }}</button>
+        </div>
+      </section>
+
       <section v-if="detail.ingredients.length" class="detail-section">
         <h2>食材</h2>
         <div class="ingredient-note">
@@ -252,6 +310,12 @@ onMounted(load)
         <p>不含图片，扫一扫即可导入</p>
       </section>
     </van-popup>
+    <van-dialog v-model:show="manualCookVisible" title="记一次下厨" show-cancel-button confirm-button-text="记录" :confirm-button-loading="manualCooking" :close-on-click-overlay="false" @confirm="recordManualCook">
+      <section class="manual-cook-dialog">
+        <p>这会立即累计一次做菜记录。</p>
+        <van-field v-model="manualReviewNote" type="textarea" rows="3" maxlength="200" show-word-limit placeholder="一句话下厨复盘（选填）" />
+      </section>
+    </van-dialog>
   </section>
 </template>
 
@@ -283,7 +347,8 @@ onMounted(load)
 }
 
 .recipe-header,
-.detail-section {
+.detail-section,
+.cooking-profile-card {
   margin: 16px 20px;
 }
 
@@ -326,6 +391,26 @@ onMounted(load)
   line-height: 1.6;
   white-space: pre-wrap;
 }
+
+.cooking-profile-card {
+  padding: 15px;
+  border: 1px solid var(--hairline-border);
+  border-radius: 14px;
+  background: var(--card-background);
+  box-shadow: var(--card-shadow);
+}
+
+.profile-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.profile-heading h2 { margin: 0; color: var(--text-primary); font-size: 17px; }
+.profile-heading p { margin: 6px 0 0; color: var(--text-secondary); font-size: 13px; }
+.manual-cook-button { flex: 0 0 auto; padding: 6px 9px; border: 0; border-radius: 14px; background: var(--brand-soft); color: var(--brand-color); font-size: 12px; }
+.cooking-log-list { margin-top: 13px; padding-left: 4px; border-left: 1px solid #d7e2e5; }
+.cooking-log-item { position: relative; padding: 0 0 11px 13px; }
+.cooking-log-item:last-of-type { padding-bottom: 2px; }
+.log-dot { position: absolute; top: 4px; left: -5px; width: 9px; height: 9px; border-radius: 50%; background: var(--brand-color); }
+.cooking-log-item time { color: #9a714c; font-size: 12px; }
+.cooking-log-item p { margin: 4px 0 0; color: var(--text-primary); font-size: 13px; line-height: 1.5; white-space: pre-wrap; }
+.show-all-logs { padding: 4px 0 0 13px; border: 0; background: transparent; color: var(--brand-color); font-size: 13px; }
 
 .detail-section h2 {
   margin: 0 0 9px;
@@ -477,4 +562,7 @@ onMounted(load)
 .qr-card h2 { margin: 0 0 16px; color: var(--text-primary); font-size: 18px; }
 .qr-card img { display: block; width: 100%; aspect-ratio: 1; border: 1px solid var(--hairline-border); border-radius: 10px; object-fit: contain; }
 .qr-card p { margin: 14px 0 0; color: var(--text-secondary); font-size: 14px; }
+.manual-cook-dialog { padding: 0 20px 20px; }
+.manual-cook-dialog p { margin: 0 0 12px; color: var(--text-secondary); font-size: 13px; }
+.manual-cook-dialog :deep(.van-field) { margin-bottom: 14px; padding: 10px; border: 1px solid var(--hairline-border); border-radius: 10px; background: var(--page-background); }
 </style>

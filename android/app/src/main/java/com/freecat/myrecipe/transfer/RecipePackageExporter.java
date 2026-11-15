@@ -98,6 +98,7 @@ public class RecipePackageExporter {
         exported.difficulty = recipe.difficulty;
         exported.notes = recipe.notes;
         exported.updatedAt = recipe.updatedAt;
+        exported.cookCount = recipe.cookCount;
         Category category = database.categoryDao().findById(recipe.categoryId);
         exported.categoryName = category == null ? "未分类" : category.name;
         for (Ingredient ingredient : database.ingredientDao().listByRecipe(recipe.id)) {
@@ -267,6 +268,7 @@ public class RecipePackageExporter {
         public int difficulty;
         public String notes;
         public long updatedAt;
+        public int cookCount;
         public List<ExportIngredient> ingredients = new ArrayList<>();
         public List<ExportStep> steps = new ArrayList<>();
     }

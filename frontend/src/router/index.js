@@ -11,6 +11,7 @@ import GuidePage from '../views/GuidePage.vue'
 import FridgePage from '../views/FridgePage.vue'
 import BlindBoxPage from '../views/BlindBoxPage.vue'
 import BanquetPlannerPage from '../views/BanquetPlannerPage.vue'
+import CookingStatsPage from '../views/CookingStatsPage.vue'
 
 const router = createRouter({
   history: createWebHashHistory(),
@@ -27,7 +28,8 @@ const router = createRouter({
     { path: '/guide', name: 'guide', component: GuidePage },
     { path: '/fridge', name: 'fridge', component: FridgePage },
     { path: '/blind-box', name: 'blind-box', component: BlindBoxPage },
-    { path: '/banquet', name: 'banquet', component: BanquetPlannerPage }
+    { path: '/banquet', name: 'banquet', component: BanquetPlannerPage },
+    { path: '/stats', name: 'stats', component: CookingStatsPage }
   ]
 })
 

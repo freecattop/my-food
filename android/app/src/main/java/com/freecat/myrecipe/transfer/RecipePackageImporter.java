@@ -114,10 +114,15 @@ public class RecipePackageImporter {
     }
 
     public synchronized ImportCommitResult commitImport(String previewToken, long targetPlanId) throws IOException {
+        return commitImport(previewToken, targetPlanId, null);
+    }
+
+    public synchronized ImportCommitResult commitImport(String previewToken, long targetPlanId, String customTitle) throws IOException {
         PreparedImport prepared = preparedImports.get(previewToken);
         if (prepared == null) {
             throw new IllegalArgumentException("导入预览已失效，请重新选择文件");
         }
+        final String normalizedTitle = normalizeCustomTitle(prepared, customTitle);
         List<File> copiedImages = new ArrayList<>();
         try {
             if (database.cookingSessionDao().findActiveSession() != null) {
@@ -125,7 +130,7 @@ public class RecipePackageImporter {
             }
             preparedImports.remove(previewToken);
             Map<String, String> imageNames = copyImages(prepared, copiedImages);
-            ImportCommitResult result = database.runInTransaction(() -> commit(prepared, targetPlanId, imageNames));
+            ImportCommitResult result = database.runInTransaction(() -> commit(prepared, targetPlanId, imageNames, normalizedTitle));
             if (result.planId > 0) {
                 context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
                         .edit()
@@ -295,7 +300,8 @@ public class RecipePackageImporter {
         return names;
     }
 
-    private ImportCommitResult commit(PreparedImport prepared, long targetPlanId, Map<String, String> imageNames) {
+    private ImportCommitResult commit(PreparedImport prepared, long targetPlanId, Map<String, String> imageNames,
+                                      String customTitle) {
         ImportCommitResult result = new ImportCommitResult();
         boolean removeInitialPlan = "backup".equals(prepared.manifest.type) && isInitialEmptyPlan();
         Plan initialPlan = removeInitialPlan ? database.planDao().findByName("方案一") : null;
@@ -305,7 +311,7 @@ public class RecipePackageImporter {
                 throw new IllegalArgumentException("请选择有效的目标方案");
             }
             for (RecipePackageExporter.ExportRecipe recipe : prepared.data.recipes) {
-                long recipeId = importRecipe(targetPlan.id, recipe, imageNames);
+                long recipeId = importRecipe(targetPlan.id, recipe, imageNames, customTitle, false);
                 if (result.recipeId == 0) {
                     result.recipeId = recipeId;
                 }
@@ -322,7 +328,8 @@ public class RecipePackageImporter {
                     ensureCategory(createdPlan.id, category == null ? null : category.name);
                 }
                 for (RecipePackageExporter.ExportRecipe recipe : sourcePlan.recipes) {
-                    long recipeId = importRecipe(createdPlan.id, recipe, imageNames);
+                    long recipeId = importRecipe(createdPlan.id, recipe, imageNames, null,
+                            "backup".equals(prepared.manifest.type));
                     if (result.recipeId == 0) {
                         result.recipeId = recipeId;
                     }
@@ -340,17 +347,19 @@ public class RecipePackageImporter {
         return result;
     }
 
-    private long importRecipe(long planId, RecipePackageExporter.ExportRecipe source, Map<String, String> imageNames) {
+    private long importRecipe(long planId, RecipePackageExporter.ExportRecipe source, Map<String, String> imageNames,
+                              String customTitle, boolean restoreCookCount) {
         Category category = ensureCategory(planId, source.categoryName);
         Recipe recipe = new Recipe();
         recipe.planId = planId;
         recipe.categoryId = category.id;
-        recipe.title = source.title.trim();
+        recipe.title = customTitle == null ? source.title.trim() : customTitle;
         recipe.coverImage = remapImage(source.coverImage, imageNames);
         recipe.cookTime = source.cookTime;
         recipe.difficulty = source.difficulty < 1 || source.difficulty > 5 ? 3 : source.difficulty;
         recipe.notes = source.notes == null ? "" : source.notes;
         recipe.updatedAt = source.updatedAt > 0 ? source.updatedAt : System.currentTimeMillis();
+        recipe.cookCount = restoreCookCount ? Math.max(0, source.cookCount) : 0;
         recipe.id = database.recipeDao().insert(recipe);
         List<Ingredient> ingredients = new ArrayList<>();
         for (int index = 0; index < source.ingredients.size(); index++) {
@@ -381,6 +390,17 @@ public class RecipePackageImporter {
         }
         database.recipeStepDao().insertAll(steps);
         return recipe.id;
+    }
+
+    private String normalizeCustomTitle(PreparedImport prepared, String customTitle) {
+        if (!"recipe".equals(prepared.manifest.type) || customTitle == null) {
+            return null;
+        }
+        String normalizedTitle = customTitle.trim();
+        if (normalizedTitle.length() > 60) {
+            throw new IllegalArgumentException("菜谱名称不能超过60字");
+        }
+        return normalizedTitle.length() == 0 ? null : normalizedTitle;
     }
 
     private Plan createImportedPlan(String requestedName) {

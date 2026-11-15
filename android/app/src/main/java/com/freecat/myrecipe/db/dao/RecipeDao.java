@@ -36,6 +36,9 @@ public interface RecipeDao {
     @Query("SELECT * FROM recipes WHERE id = :recipeId LIMIT 1")
     Recipe findById(long recipeId);
 
+    @Query("UPDATE recipes SET cookCount = cookCount + 1, lastCookedAt = :cookedAt WHERE id = :recipeId")
+    void incrementCookCount(long recipeId, long cookedAt);
+
     @Query("SELECT DISTINCT recipes.* FROM recipes LEFT JOIN ingredients ON ingredients.recipeId = recipes.id WHERE recipes.planId = :planId AND (:categoryId = 0 OR recipes.categoryId = :categoryId) AND (:keyword = '' OR recipes.title LIKE '%' || :keyword || '%' OR ingredients.name LIKE '%' || :keyword || '%') ORDER BY recipes.updatedAt DESC")
     List<Recipe> searchByPlan(long planId, long categoryId, String keyword);
 

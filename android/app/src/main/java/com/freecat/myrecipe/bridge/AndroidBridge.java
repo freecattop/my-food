@@ -393,7 +393,7 @@ public class AndroidBridge {
             @Override
             public Object run() throws Exception {
                 ImportRequest request = parseRequest(requestJson, ImportRequest.class, "导入请求无效");
-                return packageImporter.commitImport(request.previewToken, request.targetPlanId);
+                return packageImporter.commitImport(request.previewToken, request.targetPlanId, request.customTitle);
             }
         });
     }
@@ -473,12 +473,44 @@ public class AndroidBridge {
     }
 
     @JavascriptInterface
-    public void finishCooking(String ignoredRequestJson, String callbackId) {
+    public void finishCooking(final String requestJson, String callbackId) {
         execute(callbackId, new BridgeWork() {
             @Override
             public Object run() {
-                cookingRepository.finishCooking();
-                return cookingRepository.getCookingState();
+                FinishCookingRequest request = parseRequest(requestJson, FinishCookingRequest.class, "结束制作数据无效");
+                return cookingRepository.finishCooking(request.recordCount == null || request.recordCount, request.reviewNote);
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void recordManualCook(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                ManualCookRequest request = parseRequest(requestJson, ManualCookRequest.class, "下厨记录数据无效");
+                if (request.recipeId <= 0) throw new IllegalArgumentException("菜谱不存在");
+                return cookingRepository.recordManualCook(request.recipeId, request.reviewNote);
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void getRecipeCookingLogs(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                return cookingRepository.getRecipeCookingLogs(requiredLong(requestJson, "recipeId"));
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void getCookingStats(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                return cookingRepository.getCookingStats(requiredLong(requestJson, "planId"));
             }
         });
     }
@@ -680,6 +712,16 @@ public class AndroidBridge {
         public java.util.List<Long> completedStepIds;
     }
 
+    public static class FinishCookingRequest {
+        public Boolean recordCount;
+        public String reviewNote;
+    }
+
+    public static class ManualCookRequest {
+        public long recipeId;
+        public String reviewNote;
+    }
+
     public static class BlindBoxRequest {
         public long planId;
         public int maxCookTimeMinutes;
@@ -697,6 +739,7 @@ public class AndroidBridge {
     public static class ImportRequest {
         public String previewToken;
         public long targetPlanId;
+        public String customTitle;
     }
 
     public static class ExportResponse {

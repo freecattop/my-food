@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { showConfirmDialog, showDialog, showFailToast, showSuccessToast } from 'vant'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { imageUrl } from '../utils/bridge'
+import { parseRecipeText } from '../utils/recipeTextParser'
 import { useAppStore } from '../stores/app'
 
 const route = useRoute()
@@ -15,6 +16,9 @@ const categoryPickerVisible = ref(false)
 const loaded = ref(false)
 const pickedImageFileNames = new Set()
 const discardedImageFileNames = new Set()
+const smartPasteVisible = ref(false)
+const smartPasteText = ref('')
+const parsingText = ref(false)
 
 const form = reactive({
   id: 0,
@@ -44,6 +48,74 @@ const selectedCategory = computed(() => store.state.categories.find((item) => it
 
 function createEmptyStep() {
   return { description: '', stepImage: null, timerMinutes: '', timerSecondPart: '' }
+}
+
+function hasMeaningfulFormContent() {
+  return Boolean(
+    String(form.title || '').trim()
+    || String(form.notes || '').trim()
+    || form.ingredients.some((item) => String(item.name || '').trim() || String(item.amount || '').trim())
+    || form.steps.some((item) => String(item.description || '').trim())
+  )
+}
+
+async function readClipboardText() {
+  try {
+    const text = await navigator.clipboard?.readText?.()
+    if (text?.trim()) smartPasteText.value = text
+  } catch {
+    // WebView 或浏览器未授权时，用户可直接在输入框中粘贴文本。
+  }
+}
+
+async function openSmartPaste() {
+  smartPasteVisible.value = true
+  await readClipboardText()
+}
+
+function applyParsedRecipe(parsed) {
+  form.title = parsed.title || form.title
+  form.cookTime = parsed.cookTime || ''
+  form.difficulty = parsed.difficulty || 3
+  form.notes = parsed.notes || ''
+  form.ingredients = parsed.ingredients.length
+    ? parsed.ingredients.map((item) => ({ name: item.name, amount: item.amount }))
+    : [{ name: '', amount: '' }]
+  form.steps = parsed.steps.length
+    ? parsed.steps.map((item) => ({
+      description: item.description,
+      stepImage: null,
+      timerMinutes: item.timerMinutes,
+      timerSecondPart: item.timerSecondPart
+    }))
+    : [createEmptyStep()]
+}
+
+async function parseAndFillRecipe() {
+  if (parsingText.value) return
+  const parsed = parseRecipeText(smartPasteText.value)
+  if (!parsed.ingredients.length || !parsed.steps.length) {
+    showFailToast('未能识别出有效菜谱内容，请检查文本格式')
+    return
+  }
+  try {
+    if (hasMeaningfulFormContent()) {
+      await showConfirmDialog({
+        title: '覆盖当前内容',
+        message: '是否用识别结果覆盖当前表单内容？封面图和分类不会被修改。',
+        confirmButtonText: '覆盖填入'
+      })
+    }
+    parsingText.value = true
+    applyParsedRecipe(parsed)
+    smartPasteVisible.value = false
+    const timerCount = parsed.steps.filter((item) => Number(item.timerMinutes || 0) || Number(item.timerSecondPart || 0)).length
+    showSuccessToast(`已识别《${parsed.title || '菜谱'}》：${parsed.ingredients.length} 项食材、${parsed.steps.length} 个步骤${timerCount ? `（含 ${timerCount} 个自动计时）` : ''}`)
+  } catch (error) {
+    if (error?.message) showFailToast(error.message)
+  } finally {
+    parsingText.value = false
+  }
 }
 
 function applyDetail(detail) {
@@ -92,6 +164,9 @@ async function load() {
     await nextTick()
     loaded.value = true
     dirty.value = false
+    if (!isEdit.value && String(route.query.smartPaste || '') === '1') {
+      await openSmartPaste()
+    }
   } catch (error) {
     showFailToast(error.message || '加载菜谱失败')
     router.replace('/')
@@ -274,6 +349,10 @@ onMounted(load)
 
     <van-loading v-if="loading" class="page-loading" vertical>正在加载菜谱</van-loading>
     <template v-else>
+      <section class="smart-paste-entry">
+        <div><van-icon name="description-o" size="20" /><span><strong>智能文本识别录入</strong><small>自动拆分食材、步骤与计时</small></span></div>
+        <button type="button" @click="openSmartPaste">粘贴文本识别</button>
+      </section>
       <section class="edit-section section-card basics-card">
         <div class="cover-section">
           <img v-if="form.coverImage" class="cover-preview" :src="imageUrl(form.coverImage)" alt="菜谱封面">
@@ -370,6 +449,14 @@ onMounted(load)
         />
       </section>
     </van-popup>
+    <van-popup v-model:show="smartPasteVisible" position="bottom" round :close-on-click-overlay="false">
+      <section class="smart-paste-popup safe-area-bottom">
+        <header><div><van-icon name="description-o" size="21" /><h2>智能文本识别录入</h2></div><button type="button" aria-label="关闭文本识别" @click="smartPasteVisible = false"><van-icon name="cross" size="19" /></button></header>
+        <van-field v-model="smartPasteText" type="textarea" rows="8" autosize maxlength="12000" show-word-limit placeholder="粘贴菜谱文字，例如菜名、食材、做法和小贴士" />
+        <div class="smart-paste-actions"><van-button plain type="primary" :disabled="!smartPasteText" @click="smartPasteText = ''">清空</van-button><van-button type="primary" :loading="parsingText" @click="parseAndFillRecipe">一键解析并填入</van-button></div>
+        <p>支持直接粘贴微信、小红书、网页等任意格式的菜谱文字，自动拆分食材、步骤与倒计时。</p>
+      </section>
+    </van-popup>
   </section>
 </template>
 
@@ -385,6 +472,13 @@ onMounted(load)
 .edit-section {
   margin: 14px 20px;
 }
+
+.smart-paste-entry { display: flex; margin: 14px 20px; padding: 12px 13px; align-items: center; justify-content: space-between; gap: 12px; border: 1px solid var(--hairline-border); border-radius: 14px; background: var(--card-background); box-shadow: var(--card-shadow); }
+.smart-paste-entry > div { display: flex; min-width: 0; align-items: center; gap: 9px; color: var(--brand-color); }
+.smart-paste-entry span { display: flex; min-width: 0; flex-direction: column; gap: 3px; }
+.smart-paste-entry strong { color: var(--text-primary); font-size: 14px; }
+.smart-paste-entry small { overflow: hidden; color: var(--text-secondary); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.smart-paste-entry button { flex: 0 0 auto; padding: 7px 10px; border: 0; border-radius: 16px; background: var(--brand-soft); color: var(--brand-color); font-size: 12px; }
 
 .edit-section h2 {
   margin: 0;
@@ -533,6 +627,16 @@ onMounted(load)
   margin: 0 20px 12px;
   font-size: 18px;
 }
+
+.smart-paste-popup { padding: 18px 20px max(20px, calc(env(safe-area-inset-bottom) + 12px)); background: var(--page-background); }
+.smart-paste-popup header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+.smart-paste-popup header > div { display: flex; align-items: center; gap: 8px; color: var(--brand-color); }
+.smart-paste-popup h2 { margin: 0; color: var(--text-primary); font-size: 18px; }
+.smart-paste-popup header button { display: inline-flex; width: 34px; height: 34px; align-items: center; justify-content: center; border: 0; border-radius: 50%; background: var(--card-background); color: var(--text-secondary); }
+.smart-paste-popup :deep(.van-field) { padding: 10px; border: 1px solid var(--hairline-border); border-radius: 10px; background: var(--card-background); }
+.smart-paste-actions { display: grid; grid-template-columns: 1fr 1.7fr; gap: 10px; margin-top: 14px; }
+.smart-paste-actions :deep(.van-button) { min-height: 42px; border-radius: 21px; }
+.smart-paste-popup > p { margin: 13px 1px 0; color: var(--text-secondary); font-size: 12px; line-height: 1.6; }
 
 .save-bar {
   position: fixed;

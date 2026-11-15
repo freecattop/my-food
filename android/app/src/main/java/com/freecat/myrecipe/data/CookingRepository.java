@@ -5,6 +5,7 @@ import android.content.Context;
 import com.freecat.myrecipe.db.AppDatabase;
 import com.freecat.myrecipe.db.entity.ActiveTimer;
 import com.freecat.myrecipe.db.entity.CookingSession;
+import com.freecat.myrecipe.db.entity.CookingLog;
 import com.freecat.myrecipe.db.entity.Recipe;
 import com.freecat.myrecipe.timer.RecipeTimerManager;
 import com.google.gson.Gson;
@@ -13,6 +14,8 @@ import com.google.gson.reflect.TypeToken;
 import java.lang.reflect.Type;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Collections;
+import java.util.Comparator;
 
 public class CookingRepository {
     private static final Type LONG_LIST_TYPE = new TypeToken<List<Long>>() { }.getType();
@@ -53,7 +56,7 @@ public class CookingRepository {
                 String title = currentRecipe == null ? "当前菜谱" : currentRecipe.title;
                 throw new IllegalStateException("当前正在制作《" + title + "》，请确认切换");
             }
-            finishCooking();
+            finishCooking(false, "");
         }
         if (activeSession == null || activeSession.recipeId != recipeId) {
             Recipe recipe = database.recipeDao().findById(recipeId);
@@ -80,9 +83,65 @@ public class CookingRepository {
         return getCookingState();
     }
 
-    public void finishCooking() {
+    public CookingState finishCooking(boolean recordCount, String reviewNote) {
+        CookingSession session = requiredSession();
+        final long recipeId = session.recipeId;
+        final String normalizedNote = normalizeReviewNote(reviewNote);
         timerManager.cancelTimer();
-        database.cookingSessionDao().clearSession();
+        database.runInTransaction(() -> {
+            database.cookingSessionDao().clearSession();
+            if (recordCount) {
+                recordCook(recipeId, normalizedNote, System.currentTimeMillis());
+            }
+        });
+        return getCookingState();
+    }
+
+    public RecipeRepository.RecipeDetail recordManualCook(long recipeId, String reviewNote) {
+        final String normalizedNote = normalizeReviewNote(reviewNote);
+        database.runInTransaction(() -> {
+            Recipe recipe = database.recipeDao().findById(recipeId);
+            if (recipe == null) throw new IllegalArgumentException("菜谱不存在");
+            recordCook(recipeId, normalizedNote, System.currentTimeMillis());
+        });
+        return recipeRepository.getRecipeDetail(recipeId);
+    }
+
+    public List<CookingLog> getRecipeCookingLogs(long recipeId) {
+        if (database.recipeDao().findById(recipeId) == null) {
+            throw new IllegalArgumentException("菜谱不存在");
+        }
+        return database.cookingLogDao().listByRecipe(recipeId);
+    }
+
+    public CookingStats getCookingStats(long planId) {
+        if (database.planDao().findById(planId) == null) {
+            throw new IllegalArgumentException("方案不存在");
+        }
+        CookingStats stats = new CookingStats();
+        List<Recipe> recipes = database.recipeDao().listByPlan(planId);
+        stats.totalRecipeCount = recipes.size();
+        long revisitBefore = System.currentTimeMillis() - 30L * 24L * 60L * 60L * 1000L;
+        for (Recipe recipe : recipes) {
+            stats.totalCookCount += recipe.cookCount;
+            if (recipe.cookCount > 0) stats.cookedRecipeCount++;
+            if (recipe.cookCount == 0 || recipe.lastCookedAt == null || recipe.lastCookedAt < revisitBefore) {
+                stats.revisitRecipes.add(recipe);
+            }
+        }
+        Collections.sort(recipes, new Comparator<Recipe>() {
+            @Override public int compare(Recipe left, Recipe right) {
+                if (left.cookCount != right.cookCount) return right.cookCount - left.cookCount;
+                long leftTime = left.lastCookedAt == null ? 0L : left.lastCookedAt;
+                long rightTime = right.lastCookedAt == null ? 0L : right.lastCookedAt;
+                return Long.compare(rightTime, leftTime);
+            }
+        });
+        for (Recipe recipe : recipes) {
+            if (recipe.cookCount > 0 && stats.topRecipes.size() < 5) stats.topRecipes.add(recipe);
+        }
+        stats.recentLogs = database.cookingLogDao().listRecentByPlan(planId, 20);
+        return stats;
     }
 
     public CookingState startTimer(TimerStartRequest request) {
@@ -124,6 +183,21 @@ public class CookingRepository {
         return session;
     }
 
+    private void recordCook(long recipeId, String reviewNote, long cookedAt) {
+        database.recipeDao().incrementCookCount(recipeId, cookedAt);
+        CookingLog log = new CookingLog();
+        log.recipeId = recipeId;
+        log.cookedAt = cookedAt;
+        log.reviewNote = reviewNote;
+        database.cookingLogDao().insert(log);
+    }
+
+    private String normalizeReviewNote(String value) {
+        String note = value == null ? "" : value.trim();
+        if (note.length() > 200) throw new IllegalArgumentException("复盘心得不能超过200字");
+        return note;
+    }
+
     private List<Long> parseIds(String value) {
         try {
             List<Long> parsed = gson.fromJson(value == null ? "[]" : value, LONG_LIST_TYPE);
@@ -148,5 +222,14 @@ public class CookingRepository {
         public Long stepId;
         public String label;
         public long durationSeconds;
+    }
+
+    public static class CookingStats {
+        public int totalCookCount;
+        public int cookedRecipeCount;
+        public int totalRecipeCount;
+        public List<Recipe> topRecipes = new ArrayList<>();
+        public List<Recipe> revisitRecipes = new ArrayList<>();
+        public List<com.freecat.myrecipe.db.dao.CookingLogDao.RecentCookingLog> recentLogs = new ArrayList<>();
     }
 }

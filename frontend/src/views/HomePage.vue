@@ -74,6 +74,12 @@ function openRecipeEditor() {
   router.push({ path: '/recipe/new', query })
 }
 
+function openSmartPasteRecipeEditor() {
+  const query = { smartPaste: '1' }
+  if (categoryId.value > 0) query.categoryId = String(categoryId.value)
+  router.push({ path: '/recipe/new', query })
+}
+
 function formatRemaining(milliseconds) {
   const totalSeconds = Math.max(0, Math.ceil(Number(milliseconds || 0) / 1000))
   const hours = Math.floor(totalSeconds / 3600)
@@ -214,6 +220,9 @@ onBeforeUnmount(() => {
           <van-icon name="arrow-down" size="12" />
         </button>
         <div class="home-actions">
+          <button class="data-button" type="button" title="下厨统计" aria-label="下厨统计" @click="router.push('/stats')">
+            <van-icon name="bar-chart-o" size="21" />
+          </button>
           <button class="data-button" :class="{ 'timer-active': hasRunningTimer }" type="button" title="做菜倒计时" aria-label="做菜倒计时" @click="openTimerPopup">
             <van-icon name="clock-o" size="21" />
           </button>
@@ -286,6 +295,7 @@ onBeforeUnmount(() => {
                 <div class="recipe-meta">
                   <span v-if="recipe.cookTime"><van-icon name="clock-o" />{{ recipe.cookTime }} 分钟</span>
                   <span><van-icon name="star-o" />{{ difficultyLabel(recipe.difficulty) }}</span>
+                  <span v-if="recipe.cookCount > 0" class="cook-count-badge"><van-icon name="fire-o" />做过 {{ recipe.cookCount }} 次</span>
                 </div>
               </div>
             </article>
@@ -301,7 +311,10 @@ onBeforeUnmount(() => {
       </section>
     </div>
 
-    <van-button class="create-recipe" round type="primary" icon="plus" @click="openRecipeEditor">新建菜谱</van-button>
+    <div class="recipe-create-actions">
+      <button class="smart-paste-shortcut" type="button" @click="openSmartPasteRecipeEditor"><van-icon name="description-o" />粘贴识别</button>
+      <van-button class="create-recipe" round type="primary" icon="plus" @click="openRecipeEditor">新建菜谱</van-button>
+    </div>
     <van-popup v-model:show="timerPopupVisible" position="right" class="timer-popup" :close-on-click-overlay="false" :style="{ width: '100%', height: '100%' }">
       <section class="timer-sheet safe-area-bottom">
         <header class="timer-sheet-header">
@@ -582,6 +595,7 @@ onBeforeUnmount(() => {
 
 .recipe-meta {
   display: flex;
+  flex-wrap: wrap;
   gap: 12px;
   margin-top: auto;
   color: var(--text-secondary);
@@ -594,13 +608,29 @@ onBeforeUnmount(() => {
   gap: 4px;
 }
 
-.create-recipe {
+.recipe-meta .cook-count-badge {
+  padding: 3px 6px;
+  border-radius: 10px;
+  background: var(--wood-soft);
+  color: #9a714c;
+}
+
+.recipe-create-actions {
   position: fixed;
   right: 20px;
   bottom: max(24px, calc(env(safe-area-inset-bottom) + 14px));
-  min-width: 124px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.create-recipe {
+  min-width: 112px;
   box-shadow: 0 2px 10px rgba(44, 51, 56, 0.08);
 }
+
+.smart-paste-shortcut { display: inline-flex; min-height: 38px; align-items: center; gap: 4px; padding: 0 10px; border: 1px solid var(--hairline-border); border-radius: 19px; background: var(--card-background); color: var(--brand-color); font-size: 12px; box-shadow: var(--card-shadow); }
 
 .timer-sheet { display: flex; min-height: 100dvh; flex-direction: column; padding: max(20px, env(safe-area-inset-top)) 20px max(20px, calc(env(safe-area-inset-bottom) + 12px)); background: var(--page-background); }
 .timer-sheet-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }

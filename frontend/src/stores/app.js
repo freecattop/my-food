@@ -80,9 +80,9 @@ export function useAppStore() {
       return detail
     },
     deleteRecipe: (recipeId) => mutate('deleteRecipe', { recipeId }),
-    searchRecipes(categoryId, keyword) {
+    searchRecipes(categoryId, keyword, planId = state.selectedPlanId) {
       return callNative('searchRecipes', {
-        planId: state.selectedPlanId,
+        planId,
         categoryId,
         keyword
       })
@@ -95,7 +95,18 @@ export function useAppStore() {
     },
     startCooking: (recipeId, replaceExisting = false) => mutateCooking('startCooking', { recipeId, replaceExisting }),
     updateCookingProgress: (checkedIngredientIds, completedStepIds) => mutateCooking('updateCookingProgress', { checkedIngredientIds, completedStepIds }),
-    finishCooking: () => mutateCooking('finishCooking'),
+    async finishCooking(recordCount = true, reviewNote = '') {
+      const result = await mutateCooking('finishCooking', { recordCount, reviewNote })
+      await refresh()
+      return result
+    },
+    async recordManualCook(recipeId, reviewNote = '') {
+      const result = await callNative('recordManualCook', { recipeId, reviewNote })
+      await refresh()
+      return result
+    },
+    getRecipeCookingLogs: (recipeId) => callNative('getRecipeCookingLogs', { recipeId }),
+    getCookingStats: (planId = state.selectedPlanId) => callNative('getCookingStats', { planId }),
     startTimer: (payload) => mutateCooking('startTimer', payload),
     startStandaloneTimer: (durationSeconds, label = '做菜倒计时') => mutateCooking('startStandaloneTimer', { durationSeconds, label }),
     pauseTimer: () => mutateCooking('pauseTimer'),
@@ -118,8 +129,8 @@ export function useAppStore() {
       state.importPreview = preview
       return preview
     },
-    async commitImport(previewToken, targetPlanId) {
-      const result = await callNative('commitImport', { previewToken, targetPlanId })
+    async commitImport(previewToken, targetPlanId, customTitle = '') {
+      const result = await callNative('commitImport', { previewToken, targetPlanId, customTitle })
       state.importPreview = null
       await refresh()
       return result

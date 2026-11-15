@@ -8,6 +8,7 @@ const mockState = {
   ingredients: [],
   steps: [],
   fridgeItems: [],
+  cookingLogs: [],
   selectedPlanId: 0,
   cookingSession: null,
   activeTimer: null,
@@ -162,6 +163,41 @@ function recipeDetail(recipeId) {
     ingredients: mockState.ingredients.filter((item) => item.recipeId === recipe.id).sort((left, right) => left.sortOrder - right.sortOrder),
     steps: mockState.steps.filter((item) => item.recipeId === recipe.id).sort((left, right) => left.stepNumber - right.stepNumber),
     cooking: mockState.cookingSession?.recipeId === recipe.id
+  })
+}
+
+function recordMockCook(recipeId, reviewNote) {
+  const recipe = getMockRecipe(recipeId)
+  const note = String(reviewNote || '').trim()
+  if (note.length > 200) throw new Error('复盘心得不能超过200字')
+  const cookedAt = Date.now()
+  recipe.cookCount = Number(recipe.cookCount || 0) + 1
+  recipe.lastCookedAt = cookedAt
+  mockState.cookingLogs.push({ id: nextId(), recipeId: recipe.id, cookedAt, reviewNote: note })
+}
+
+function mockCookingStats(planId) {
+  getMockPlan(planId)
+  const recipes = mockState.recipes.filter((recipe) => recipe.planId === Number(planId))
+  const revisitBefore = Date.now() - 30 * 24 * 60 * 60 * 1000
+  const topRecipes = recipes
+    .filter((recipe) => Number(recipe.cookCount || 0) > 0)
+    .sort((left, right) => Number(right.cookCount || 0) - Number(left.cookCount || 0) || Number(right.lastCookedAt || 0) - Number(left.lastCookedAt || 0))
+    .slice(0, 5)
+  const revisitRecipes = recipes.filter((recipe) => !Number(recipe.cookCount || 0) || !recipe.lastCookedAt || Number(recipe.lastCookedAt) < revisitBefore)
+  const titles = new Map(recipes.map((recipe) => [recipe.id, recipe.title]))
+  const recentLogs = mockState.cookingLogs
+    .filter((log) => titles.has(log.recipeId))
+    .sort((left, right) => right.cookedAt - left.cookedAt || right.id - left.id)
+    .slice(0, 20)
+    .map((log) => ({ ...log, recipeTitle: titles.get(log.recipeId) }))
+  return clone({
+    totalCookCount: recipes.reduce((total, recipe) => total + Number(recipe.cookCount || 0), 0),
+    cookedRecipeCount: recipes.filter((recipe) => Number(recipe.cookCount || 0) > 0).length,
+    totalRecipeCount: recipes.length,
+    topRecipes,
+    revisitRecipes,
+    recentLogs
   })
 }
 
@@ -325,7 +361,7 @@ function saveMockRecipe(payload) {
   const steps = normalizeSteps(payload.steps)
   const now = Date.now()
   const recipeId = Number(payload.id || 0)
-  const recipe = recipeId ? getMockRecipe(recipeId) : { id: nextId(), planId: plan.id }
+  const recipe = recipeId ? getMockRecipe(recipeId) : { id: nextId(), planId: plan.id, cookCount: 0, lastCookedAt: null }
   if (recipeId && mockState.cookingSession?.recipeId === recipeId) throw new Error('正在制作的菜谱不可编辑或删除')
   if (recipe.planId !== plan.id) throw new Error('不能将菜谱移动到其他方案')
   recipe.categoryId = category.id
@@ -437,13 +473,15 @@ function importMockPreview(payload) {
   if (!preview || preview.previewToken !== payload.previewToken) throw new Error('导入预览已失效，请重新选择文件')
   if (mockState.cookingSession) throw new Error('正在制作菜谱中，请先结束制作后再导入')
   const source = preview.mockRecipe
+  const customTitle = String(payload.customTitle || '').trim()
+  if (preview.type === 'recipe' && customTitle.length > 60) throw new Error('菜谱名称不能超过60字')
   const ingredients = source.id ? mockState.ingredients.filter((item) => item.recipeId === source.id) : []
   const steps = source.id ? mockState.steps.filter((item) => item.recipeId === source.id) : [{ description: '按喜好完成烹饪', stepImage: null, timerSeconds: 0 }]
   const payloadRecipe = (planId) => ({
     id: 0,
     planId,
     categoryId: 0,
-    title: source.title,
+    title: preview.type === 'recipe' && customTitle ? customTitle : source.title,
     coverImage: null,
     cookTime: source.cookTime,
     difficulty: source.difficulty || 3,
@@ -510,6 +548,7 @@ function callMock(method, payload) {
     mockState.recipes = mockState.recipes.filter((item) => item.planId !== plan.id)
     mockState.ingredients = mockState.ingredients.filter((item) => !recipeIds.includes(item.recipeId))
     mockState.steps = mockState.steps.filter((item) => !recipeIds.includes(item.recipeId))
+    mockState.cookingLogs = mockState.cookingLogs.filter((item) => !recipeIds.includes(item.recipeId))
     mockState.fridgeItems = mockState.fridgeItems.filter((item) => item.planId !== plan.id)
     if (mockState.selectedPlanId === plan.id) mockState.selectedPlanId = mockState.plans[0].id
     return mockBootstrap()
@@ -524,6 +563,7 @@ function callMock(method, payload) {
     mockState.recipes = mockState.recipes.filter((item) => item.planId !== plan.id)
     mockState.ingredients = mockState.ingredients.filter((item) => !recipeIds.includes(item.recipeId))
     mockState.steps = mockState.steps.filter((item) => !recipeIds.includes(item.recipeId))
+    mockState.cookingLogs = mockState.cookingLogs.filter((item) => !recipeIds.includes(item.recipeId))
     return mockBootstrap()
   }
   if (method === 'createCategory') {
@@ -618,6 +658,7 @@ function callMock(method, payload) {
     mockState.recipes = mockState.recipes.filter((item) => item.id !== recipe.id)
     mockState.ingredients = mockState.ingredients.filter((item) => item.recipeId !== recipe.id)
     mockState.steps = mockState.steps.filter((item) => item.recipeId !== recipe.id)
+    mockState.cookingLogs = mockState.cookingLogs.filter((item) => item.recipeId !== recipe.id)
     return mockBootstrap()
   }
   if (method === 'searchRecipes') {
@@ -688,10 +729,23 @@ function callMock(method, payload) {
     return mockCookingState()
   }
   if (method === 'finishCooking') {
+    const session = requireMockCookingSession()
+    if (payload.recordCount !== false) recordMockCook(session.recipeId, payload.reviewNote)
     mockState.cookingSession = null
     mockState.activeTimer = null
     return mockCookingState()
   }
+  if (method === 'recordManualCook') {
+    recordMockCook(payload.recipeId, payload.reviewNote)
+    return recipeDetail(payload.recipeId)
+  }
+  if (method === 'getRecipeCookingLogs') {
+    getMockRecipe(payload.recipeId)
+    return clone(mockState.cookingLogs
+      .filter((log) => log.recipeId === Number(payload.recipeId))
+      .sort((left, right) => right.cookedAt - left.cookedAt || right.id - left.id))
+  }
+  if (method === 'getCookingStats') return mockCookingStats(payload.planId)
   if (method === 'startTimer') {
     const session = requireMockCookingSession()
     const durationSeconds = Number(payload.durationSeconds)
