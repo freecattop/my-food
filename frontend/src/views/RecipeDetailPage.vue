@@ -36,7 +36,10 @@ const ingredientAvailability = computed(() => (detail.value?.ingredients || []).
   owned: fridgeItems.value.some((item) => ingredientMatches(ingredient.name, item.name))
 })))
 const missingIngredients = computed(() => ingredientAvailability.value.filter((item) => !item.owned))
-const displayedCookingLogs = computed(() => showAllCookingLogs.value ? cookingLogs.value : cookingLogs.value.slice(0, 3))
+const displayedCookingLogs = computed(() => {
+  const logs = Array.isArray(cookingLogs.value) ? cookingLogs.value : []
+  return showAllCookingLogs.value ? logs : logs.slice(0, 3)
+})
 
 function normalizeIngredientName(value) {
   const aliases = { 西红柿: '番茄', 蕃茄: '番茄', 小青菜: '青菜', 白菜: '青菜', 大葱: '葱', 生姜: '姜', 蒜头: '蒜' }
@@ -85,13 +88,13 @@ async function load() {
   loading.value = true
   try {
     if (!store.state.initialized) await store.refresh()
-    const [recipeDetail, logs] = await Promise.all([
+    const [recipeDetail, , logs] = await Promise.all([
       store.getRecipeDetail(Number(route.params.id)),
       store.getCookingState(),
       store.getRecipeCookingLogs(Number(route.params.id))
     ])
     detail.value = recipeDetail
-    cookingLogs.value = logs || []
+    cookingLogs.value = Array.isArray(logs) ? logs : []
     fridgeItems.value = await store.listFridgeItems(recipeDetail.recipe.planId)
   } catch (error) {
     showFailToast(error.message || '加载菜谱失败')
