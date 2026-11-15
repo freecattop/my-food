@@ -7,6 +7,7 @@ const mockState = {
   recipes: [],
   ingredients: [],
   steps: [],
+  fridgeItems: [],
   selectedPlanId: 0,
   cookingSession: null,
   activeTimer: null,
@@ -30,6 +31,28 @@ function imageFileUrl(value) {
 
 export function imageUrl(value) {
   return imageFileUrl(value)
+}
+
+export async function copyText(value) {
+  const text = String(value || '')
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text)
+      return
+    } catch {
+      // Android WebView may not expose clipboard permission; use the DOM fallback below.
+    }
+  }
+  const textarea = document.createElement('textarea')
+  textarea.value = text
+  textarea.setAttribute('readonly', '')
+  textarea.style.position = 'fixed'
+  textarea.style.opacity = '0'
+  document.body.appendChild(textarea)
+  textarea.select()
+  const copied = document.execCommand('copy')
+  textarea.remove()
+  if (!copied) throw new Error('无法访问剪贴板')
 }
 
 function createDefaultCategories(planId) {
@@ -190,6 +213,93 @@ function normalizeIngredients(items) {
     if (name) result.push({ name, amount: String(item?.amount || '').trim() })
     return result
   }, [])
+}
+
+function normalizeFridgeName(value) {
+  let name = requiredText(value, '食材名称', 30).replace(/\s+/g, '').toLowerCase()
+  const aliases = { 西红柿: '番茄', 蕃茄: '番茄', 小青菜: '青菜', 白菜: '青菜', 大葱: '葱', 生姜: '姜', 蒜头: '蒜' }
+  return aliases[name] || name
+}
+
+function fridgeNames(planId) {
+  return mockState.fridgeItems.filter((item) => item.planId === Number(planId)).map((item) => item.name)
+}
+
+function ingredientMatches(left, right) {
+  const first = normalizeFridgeName(left)
+  const second = normalizeFridgeName(right)
+  return first === second || first.includes(second) || second.includes(first)
+}
+
+function mockFridgeRecommendations(planId) {
+  getMockPlan(planId)
+  const names = fridgeNames(planId)
+  const values = mockState.recipes.filter((recipe) => recipe.planId === Number(planId)).map((recipe) => {
+    const ingredients = mockState.ingredients.filter((item) => item.recipeId === recipe.id).sort((left, right) => left.sortOrder - right.sortOrder)
+    const missingIngredients = ingredients.filter((item) => !names.some((name) => ingredientMatches(item.name, name)))
+    return { recipe: clone(recipe), menuType: mockRecipeType(recipe), ingredients: clone(ingredients), matchedCount: ingredients.length - missingIngredients.length, totalCount: ingredients.length, complete: missingIngredients.length === 0, missingIngredients: clone(missingIngredients) }
+  })
+  return values.sort((left, right) => {
+    const leftRate = left.totalCount ? left.matchedCount / left.totalCount : 0
+    const rightRate = right.totalCount ? right.matchedCount / right.totalCount : 0
+    return rightRate - leftRate || right.matchedCount - left.matchedCount || Number(left.recipe.cookTime || 30) - Number(right.recipe.cookTime || 30)
+  })
+}
+
+function mockBlindBox(payload) {
+  const all = mockFridgeRecommendations(payload.planId)
+  const max = Number(payload.maxCookTimeMinutes || 0)
+  let candidates = all.filter((item) => !max || (item.recipe.cookTime && item.recipe.cookTime <= max))
+  const withoutPrevious = candidates.filter((item) => item.recipe.id !== Number(payload.excludeRecipeId || 0))
+  if (withoutPrevious.length) candidates = withoutPrevious
+  if (!candidates.length) throw new Error('没有符合条件的菜谱，请放宽制作时间后重试')
+  if (payload.preferFridge) {
+    const best = Math.max(...candidates.map((item) => item.matchedCount))
+    candidates = candidates.filter((item) => item.matchedCount === best)
+  }
+  return { recommendation: clone(candidates[Math.floor(Math.random() * candidates.length)]) }
+}
+
+function mockRecipeType(recipe) {
+  const category = mockState.categories.find((item) => item.id === recipe.categoryId)?.name || ''
+  const text = `${recipe.title} ${category}`
+  if (/汤|羹|煲/.test(text)) return '汤羹'
+  if (/烘焙|甜|蛋糕|布丁/.test(text)) return '甜点'
+  if (/减脂|轻食|西兰花|青菜|土豆|豆腐/.test(text)) return '素菜'
+  return '主菜'
+}
+
+function mockTasteScore(item, tags) {
+  if (!tags.length) return 0
+  const category = mockState.categories.find((value) => value.id === item.recipe.categoryId)?.name || ''
+  const text = `${item.recipe.title} ${item.recipe.notes || ''} ${category} ${item.ingredients.map((value) => value.name).join(' ')}`
+  const rules = { 清淡鲜美: /清蒸|豆腐|青菜|西兰花|鲜/, 家常下饭: /家常|红烧|炒|下饭/, 香辣过瘾: /辣|麻婆|豆瓣|花椒/, 减脂轻食: /减脂|鸡胸|沙拉|轻食/, 暖胃汤羹: /汤|羹|煲/ }
+  return tags.reduce((score, tag) => score + ((tag === '快手省时' && Number(item.recipe.cookTime || 30) <= 20) || rules[tag]?.test(text) ? 2 : 0), 0)
+}
+
+function mergeMockIngredients(dishes, missingOnly) {
+  const values = new Map()
+  dishes.forEach((dish) => (missingOnly ? dish.missingIngredients : dish.ingredients).forEach((ingredient) => {
+    const key = normalizeFridgeName(ingredient.name)
+    const item = values.get(key) || { name: ingredient.name, amounts: [] }
+    if (ingredient.amount && !item.amounts.includes(ingredient.amount)) item.amounts.push(ingredient.amount)
+    values.set(key, item)
+  }))
+  return [...values.values()].map((item) => ({ name: item.name, amount: item.amounts.join('、'), amounts: item.amounts }))
+}
+
+function mockBanquetMenu(payload) {
+  const target = Number(payload.guestCount) <= 2 ? 3 : Number(payload.guestCount) <= 4 ? 5 : Number(payload.guestCount) <= 6 ? 7 : 9
+  const tags = Array.isArray(payload.tasteTags) ? payload.tasteTags : []
+  const candidates = mockFridgeRecommendations(payload.planId).sort((left, right) => mockTasteScore(right, tags) - mockTasteScore(left, tags) || (payload.preferFridge ? right.matchedCount - left.matchedCount : 0) || Number(left.recipe.cookTime || 30) - Number(right.recipe.cookTime || 30))
+  if (!candidates.length) throw new Error('当前方案还没有菜谱，先添加菜谱再生成菜单')
+  const dishes = []
+  ;['主菜', '素菜', '汤羹', '甜点'].forEach((type) => {
+    const candidate = candidates.find((item) => item.menuType === type && !dishes.some((dish) => dish.recipe.id === item.recipe.id))
+    if (candidate && dishes.length < target) dishes.push(candidate)
+  })
+  candidates.forEach((item) => { if (dishes.length < target && !dishes.some((dish) => dish.recipe.id === item.recipe.id)) dishes.push(item) })
+  return clone({ guestCount: Number(payload.guestCount), recommendedDishCount: target, dishes, candidates, totalCookTime: dishes.reduce((total, item) => total + Number(item.recipe.cookTime || 30), 0), ingredients: mergeMockIngredients(dishes, false), missingIngredients: mergeMockIngredients(dishes, true) })
 }
 
 function normalizeSteps(items) {
@@ -400,6 +510,7 @@ function callMock(method, payload) {
     mockState.recipes = mockState.recipes.filter((item) => item.planId !== plan.id)
     mockState.ingredients = mockState.ingredients.filter((item) => !recipeIds.includes(item.recipeId))
     mockState.steps = mockState.steps.filter((item) => !recipeIds.includes(item.recipeId))
+    mockState.fridgeItems = mockState.fridgeItems.filter((item) => item.planId !== plan.id)
     if (mockState.selectedPlanId === plan.id) mockState.selectedPlanId = mockState.plans[0].id
     return mockBootstrap()
   }
@@ -461,6 +572,44 @@ function callMock(method, payload) {
     getMockCategory(payload.categoryId)
     return mockState.recipes.filter((recipe) => recipe.categoryId === Number(payload.categoryId)).length
   }
+  if (method === 'listFridgeItems') {
+    getMockPlan(payload.planId)
+    return clone(mockState.fridgeItems.filter((item) => item.planId === Number(payload.planId)).sort((left, right) => right.updatedAt - left.updatedAt))
+  }
+  if (method === 'saveFridgeItem') {
+    const plan = getMockPlan(payload.planId)
+    const name = normalizeFridgeName(payload.name)
+    const amount = String(payload.amount || '').trim()
+    if (amount.length > 60) throw new Error('数量或备注不能超过60字')
+    const storageType = ['fridge', 'freezer', 'pantry'].includes(payload.storageType) ? payload.storageType : 'fridge'
+    const existing = mockState.fridgeItems.find((item) => item.planId === plan.id && item.name === name)
+    const id = Number(payload.id || 0)
+    const item = id ? mockState.fridgeItems.find((value) => value.id === id && value.planId === plan.id) : null
+    if (id && !item) throw new Error('库存食材不存在')
+    if (existing && existing !== item) {
+      existing.amount = amount
+      existing.storageType = storageType
+      existing.updatedAt = now
+      if (item) mockState.fridgeItems = mockState.fridgeItems.filter((value) => value.id !== item.id)
+      return clone(existing)
+    }
+    const target = item || { id: nextId(), planId: plan.id }
+    target.name = name
+    target.amount = amount
+    target.storageType = storageType
+    target.updatedAt = now
+    if (!item) mockState.fridgeItems.push(target)
+    return clone(target)
+  }
+  if (method === 'deleteFridgeItem') {
+    const index = mockState.fridgeItems.findIndex((item) => item.id === Number(payload.id))
+    if (index < 0) throw new Error('库存食材不存在')
+    mockState.fridgeItems.splice(index, 1)
+    return true
+  }
+  if (method === 'getFridgeRecommendations') return clone(mockFridgeRecommendations(payload.planId))
+  if (method === 'drawBlindBox') return mockBlindBox(payload)
+  if (method === 'generateBanquetMenu') return mockBanquetMenu(payload)
   if (method === 'getRecipeDetail') return recipeDetail(payload.recipeId)
   if (method === 'saveRecipe') return saveMockRecipe(payload)
   if (method === 'deleteRecipe') {

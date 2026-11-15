@@ -67,6 +67,12 @@ export function useAppStore() {
     getPlanRecipeCount: (planId) => callNative('getPlanRecipeCount', { planId }),
     getPlanImpact: (planId) => callNative('getPlanImpact', { planId }),
     getCategoryRecipeCount: (categoryId) => callNative('getCategoryRecipeCount', { categoryId }),
+    listFridgeItems: (planId = state.selectedPlanId) => callNative('listFridgeItems', { planId }),
+    saveFridgeItem: (item) => callNative('saveFridgeItem', item),
+    deleteFridgeItem: (id) => callNative('deleteFridgeItem', { id }),
+    getFridgeRecommendations: (planId = state.selectedPlanId) => callNative('getFridgeRecommendations', { planId }),
+    drawBlindBox: (payload) => callNative('drawBlindBox', { planId: state.selectedPlanId, ...payload }),
+    generateBanquetMenu: (payload) => callNative('generateBanquetMenu', { planId: state.selectedPlanId, ...payload }),
     getRecipeDetail: (recipeId) => callNative('getRecipeDetail', { recipeId }),
     async saveRecipe(recipe) {
       const detail = await callNative('saveRecipe', recipe)

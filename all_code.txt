@@ -8,6 +8,7 @@ import android.webkit.WebView;
 
 import com.freecat.myrecipe.data.PlanRepository;
 import com.freecat.myrecipe.data.CookingRepository;
+import com.freecat.myrecipe.data.FridgeMenuRepository;
 import com.freecat.myrecipe.data.RecipeRepository;
 import com.freecat.myrecipe.timer.RecipeTimerManager;
 import com.freecat.myrecipe.transfer.RecipePackageExporter;
@@ -25,6 +26,7 @@ public class AndroidBridge {
     private final WebView webView;
     private final PlanRepository repository;
     private final RecipeRepository recipeRepository;
+    private final FridgeMenuRepository fridgeMenuRepository;
     private final CookingRepository cookingRepository;
     private final RecipeTimerManager timerManager;
     private final ImagePicker imagePicker;
@@ -42,6 +44,7 @@ public class AndroidBridge {
         this.webView = webView;
         this.repository = repository;
         this.recipeRepository = recipeRepository;
+        this.fridgeMenuRepository = new FridgeMenuRepository(webView.getContext());
         this.cookingRepository = cookingRepository;
         this.timerManager = timerManager;
         this.imagePicker = imagePicker;
@@ -225,6 +228,73 @@ public class AndroidBridge {
                         requiredLong(requestJson, "planId"),
                         optionalLong(requestJson, "categoryId"),
                         optionalString(requestJson, "keyword"));
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void listFridgeItems(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                return fridgeMenuRepository.listFridgeItems(requiredLong(requestJson, "planId"));
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void saveFridgeItem(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                FridgeMenuRepository.SaveFridgeItemRequest request = parseRequest(
+                        requestJson, FridgeMenuRepository.SaveFridgeItemRequest.class, "库存食材数据无效");
+                return fridgeMenuRepository.saveFridgeItem(request);
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void deleteFridgeItem(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                fridgeMenuRepository.deleteFridgeItem(requiredLong(requestJson, "id"));
+                return true;
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void getFridgeRecommendations(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                return fridgeMenuRepository.getFridgeRecommendations(requiredLong(requestJson, "planId"));
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void drawBlindBox(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                BlindBoxRequest request = parseRequest(requestJson, BlindBoxRequest.class, "盲盒条件无效");
+                return fridgeMenuRepository.drawBlindBox(request.planId, request.maxCookTimeMinutes,
+                        request.preferFridge, request.excludeRecipeId);
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void generateBanquetMenu(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                BanquetRequest request = parseRequest(requestJson, BanquetRequest.class, "聚餐条件无效");
+                return fridgeMenuRepository.generateBanquetMenu(request.planId, request.guestCount,
+                        request.tasteTags, request.preferFridge);
             }
         });
     }
@@ -612,6 +682,20 @@ public class AndroidBridge {
         public java.util.List<Long> completedStepIds;
     }
 
+    public static class BlindBoxRequest {
+        public long planId;
+        public int maxCookTimeMinutes;
+        public boolean preferFridge;
+        public long excludeRecipeId;
+    }
+
+    public static class BanquetRequest {
+        public long planId;
+        public int guestCount;
+        public java.util.List<String> tasteTags;
+        public boolean preferFridge;
+    }
+
     public static class ImportRequest {
         public String previewToken;
         public long targetPlanId;
@@ -795,6 +879,377 @@ public class CookingRepository {
         public Long stepId;
         public String label;
         public long durationSeconds;
+    }
+}
+
+
+===== D:\work\codex_data\my\my-food\android\app\src\main\java\com\freecat\myrecipe\data\FridgeMenuRepository.java =====
+package com.freecat.myrecipe.data;
+
+import android.content.Context;
+
+import com.freecat.myrecipe.db.AppDatabase;
+import com.freecat.myrecipe.db.entity.Category;
+import com.freecat.myrecipe.db.entity.FridgeItem;
+import com.freecat.myrecipe.db.entity.Ingredient;
+import com.freecat.myrecipe.db.entity.Plan;
+import com.freecat.myrecipe.db.entity.Recipe;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+public class FridgeMenuRepository {
+    private static final String FRIDGE = "fridge";
+    private static final String FREEZER = "freezer";
+    private static final String PANTRY = "pantry";
+    private final AppDatabase database;
+
+    public FridgeMenuRepository(Context context) {
+        database = AppDatabase.getInstance(context.getApplicationContext());
+    }
+
+    public List<FridgeItem> listFridgeItems(long planId) {
+        requiredPlan(planId);
+        return database.fridgeItemDao().listByPlan(planId);
+    }
+
+    public FridgeItem saveFridgeItem(SaveFridgeItemRequest request) {
+        if (request == null) {
+            throw new IllegalArgumentException("库存数据无效");
+        }
+        Plan plan = requiredPlan(request.planId);
+        String name = normalizeIngredientName(request.name);
+        String amount = request.amount == null ? "" : request.amount.trim();
+        if (amount.length() > 60) {
+            throw new IllegalArgumentException("数量或备注不能超过60字");
+        }
+        String storageType = normalizeStorageType(request.storageType);
+        FridgeItem existingByName = database.fridgeItemDao().findByPlanAndName(plan.id, name);
+        if (request.id > 0) {
+            FridgeItem item = database.fridgeItemDao().findById(request.id);
+            if (item == null || item.planId != plan.id) {
+                throw new IllegalArgumentException("库存食材不存在");
+            }
+            if (existingByName != null && existingByName.id != item.id) {
+                existingByName.amount = amount;
+                existingByName.storageType = storageType;
+                existingByName.updatedAt = System.currentTimeMillis();
+                database.fridgeItemDao().update(existingByName);
+                database.fridgeItemDao().deleteById(item.id);
+                return existingByName;
+            }
+            item.name = name;
+            item.amount = amount;
+            item.storageType = storageType;
+            item.updatedAt = System.currentTimeMillis();
+            database.fridgeItemDao().update(item);
+            return item;
+        }
+        if (existingByName != null) {
+            existingByName.amount = amount;
+            existingByName.storageType = storageType;
+            existingByName.updatedAt = System.currentTimeMillis();
+            database.fridgeItemDao().update(existingByName);
+            return existingByName;
+        }
+        FridgeItem item = new FridgeItem();
+        item.planId = plan.id;
+        item.name = name;
+        item.amount = amount;
+        item.storageType = storageType;
+        item.updatedAt = System.currentTimeMillis();
+        item.id = database.fridgeItemDao().insert(item);
+        return item;
+    }
+
+    public void deleteFridgeItem(long id) {
+        if (database.fridgeItemDao().findById(id) == null) {
+            throw new IllegalArgumentException("库存食材不存在");
+        }
+        database.fridgeItemDao().deleteById(id);
+    }
+
+    public List<FridgeRecommendation> getFridgeRecommendations(long planId) {
+        requiredPlan(planId);
+        return buildRecommendations(planId);
+    }
+
+    public BlindBoxResult drawBlindBox(long planId, int maxCookTimeMinutes,
+                                       boolean preferFridge, long excludeRecipeId) {
+        List<FridgeRecommendation> candidates = buildRecommendations(planId);
+        List<FridgeRecommendation> filtered = new ArrayList<>();
+        for (FridgeRecommendation recommendation : candidates) {
+            Integer cookTime = recommendation.recipe.cookTime;
+            boolean timeMatches = maxCookTimeMinutes <= 0
+                    ? true
+                    : cookTime != null && cookTime <= maxCookTimeMinutes;
+            if (timeMatches && recommendation.recipe.id != excludeRecipeId) {
+                filtered.add(recommendation);
+            }
+        }
+        if (filtered.isEmpty() && excludeRecipeId > 0) {
+            for (FridgeRecommendation recommendation : candidates) {
+                Integer cookTime = recommendation.recipe.cookTime;
+                if (maxCookTimeMinutes <= 0 || (cookTime != null && cookTime <= maxCookTimeMinutes)) {
+                    filtered.add(recommendation);
+                }
+            }
+        }
+        if (filtered.isEmpty()) {
+            throw new IllegalStateException("没有符合条件的菜谱，请放宽制作时间后重试");
+        }
+        if (preferFridge) {
+            sortRecommendations(filtered, true);
+            int best = filtered.get(0).matchedCount;
+            List<FridgeRecommendation> bestMatches = new ArrayList<>();
+            for (FridgeRecommendation item : filtered) {
+                if (item.matchedCount == best) {
+                    bestMatches.add(item);
+                }
+            }
+            filtered = bestMatches;
+        }
+        BlindBoxResult result = new BlindBoxResult();
+        result.recommendation = filtered.get((int) (System.currentTimeMillis() % filtered.size()));
+        return result;
+    }
+
+    public BanquetMenu generateBanquetMenu(long planId, int guestCount,
+                                           List<String> tasteTags, boolean preferFridge) {
+        requiredPlan(planId);
+        int targetCount = dishCountForGuests(guestCount);
+        List<FridgeRecommendation> candidates = buildRecommendations(planId);
+        if (candidates.isEmpty()) {
+            throw new IllegalStateException("当前方案还没有菜谱，先添加菜谱再生成菜单");
+        }
+        final Set<String> selectedTags = tasteTags == null ? new HashSet<String>() : new HashSet<>(tasteTags);
+        Collections.sort(candidates, new Comparator<FridgeRecommendation>() {
+            @Override
+            public int compare(FridgeRecommendation left, FridgeRecommendation right) {
+                int score = scoreRecipe(right, selectedTags) - scoreRecipe(left, selectedTags);
+                if (score != 0) return score;
+                if (preferFridge && left.matchedCount != right.matchedCount) {
+                    return right.matchedCount - left.matchedCount;
+                }
+                return Integer.compare(safeCookTime(left.recipe), safeCookTime(right.recipe));
+            }
+        });
+        List<FridgeRecommendation> selected = selectBalanced(candidates, targetCount);
+        BanquetMenu menu = new BanquetMenu();
+        menu.guestCount = guestCount;
+        menu.recommendedDishCount = targetCount;
+        menu.candidates = candidates;
+        menu.dishes = selected;
+        for (FridgeRecommendation dish : selected) {
+            menu.totalCookTime += safeCookTime(dish.recipe);
+        }
+        menu.ingredients = mergeIngredients(selected, false);
+        menu.missingIngredients = mergeIngredients(selected, true);
+        return menu;
+    }
+
+    private List<FridgeRecommendation> buildRecommendations(long planId) {
+        List<FridgeItem> inventory = database.fridgeItemDao().listByPlan(planId);
+        List<String> availableNames = new ArrayList<>();
+        for (FridgeItem item : inventory) availableNames.add(item.name);
+        List<FridgeRecommendation> results = new ArrayList<>();
+        for (Recipe recipe : database.recipeDao().listByPlan(planId)) {
+            FridgeRecommendation result = new FridgeRecommendation();
+            result.recipe = recipe;
+            result.menuType = classify(recipe);
+            result.ingredients = database.ingredientDao().listByRecipe(recipe.id);
+            result.totalCount = result.ingredients.size();
+            for (Ingredient ingredient : result.ingredients) {
+                if (matchesAny(ingredient.name, availableNames)) result.matchedCount++;
+                else result.missingIngredients.add(ingredient);
+            }
+            result.complete = result.missingIngredients.isEmpty();
+            results.add(result);
+        }
+        sortRecommendations(results, true);
+        return results;
+    }
+
+    private void sortRecommendations(List<FridgeRecommendation> values, final boolean useCookTime) {
+        Collections.sort(values, new Comparator<FridgeRecommendation>() {
+            @Override
+            public int compare(FridgeRecommendation left, FridgeRecommendation right) {
+                int leftPercent = left.totalCount == 0 ? 0 : left.matchedCount * 100 / left.totalCount;
+                int rightPercent = right.totalCount == 0 ? 0 : right.matchedCount * 100 / right.totalCount;
+                if (leftPercent != rightPercent) return rightPercent - leftPercent;
+                if (left.matchedCount != right.matchedCount) return right.matchedCount - left.matchedCount;
+                return useCookTime ? Integer.compare(safeCookTime(left.recipe), safeCookTime(right.recipe)) : 0;
+            }
+        });
+    }
+
+    private List<FridgeRecommendation> selectBalanced(List<FridgeRecommendation> candidates, int target) {
+        List<FridgeRecommendation> selected = new ArrayList<>();
+        String[] types = {"主菜", "素菜", "汤羹", "甜点"};
+        for (String type : types) {
+            for (FridgeRecommendation candidate : candidates) {
+                if (selected.size() >= target) break;
+                if (type.equals(candidate.menuType) && !containsRecipe(selected, candidate.recipe.id)) {
+                    selected.add(candidate);
+                    break;
+                }
+            }
+        }
+        for (FridgeRecommendation candidate : candidates) {
+            if (selected.size() >= target) break;
+            if (!containsRecipe(selected, candidate.recipe.id)) selected.add(candidate);
+        }
+        return selected;
+    }
+
+    private List<IngredientSummary> mergeIngredients(List<FridgeRecommendation> dishes, boolean missingOnly) {
+        Map<String, IngredientSummary> merged = new HashMap<>();
+        for (FridgeRecommendation dish : dishes) {
+            List<Ingredient> source = missingOnly ? dish.missingIngredients : dish.ingredients;
+            for (Ingredient ingredient : source) {
+                String key = normalizeIngredientName(ingredient.name);
+                IngredientSummary summary = merged.get(key);
+                if (summary == null) {
+                    summary = new IngredientSummary();
+                    summary.name = ingredient.name;
+                    merged.put(key, summary);
+                }
+                if (ingredient.amount != null && ingredient.amount.trim().length() > 0
+                        && !summary.amounts.contains(ingredient.amount.trim())) {
+                    summary.amounts.add(ingredient.amount.trim());
+                }
+            }
+        }
+        List<IngredientSummary> values = new ArrayList<>(merged.values());
+        for (IngredientSummary value : values) value.amount = join(value.amounts);
+        Collections.sort(values, new Comparator<IngredientSummary>() {
+            @Override public int compare(IngredientSummary left, IngredientSummary right) {
+                return left.name.compareTo(right.name);
+            }
+        });
+        return values;
+    }
+
+    private int scoreRecipe(FridgeRecommendation item, Set<String> tags) {
+        if (tags.isEmpty()) return 0;
+        Category category = database.categoryDao().findById(item.recipe.categoryId);
+        String corpus = (item.recipe.title + " " + item.recipe.notes + " "
+                + (category == null ? "" : category.name)).toLowerCase(Locale.ROOT);
+        for (Ingredient ingredient : item.ingredients) corpus += " " + ingredient.name;
+        int score = 0;
+        if (tags.contains("清淡鲜美") && containsAny(corpus, "清蒸", "豆腐", "青菜", "西兰花", "鲜")) score += 2;
+        if (tags.contains("家常下饭") && containsAny(corpus, "家常", "红烧", "炒", "下饭")) score += 2;
+        if (tags.contains("香辣过瘾") && containsAny(corpus, "辣", "麻婆", "豆瓣", "花椒")) score += 2;
+        if (tags.contains("减脂轻食") && containsAny(corpus, "减脂", "鸡胸", "沙拉", "轻食")) score += 2;
+        if (tags.contains("暖胃汤羹") && containsAny(corpus, "汤", "羹", "煲")) score += 2;
+        if (tags.contains("快手省时") && item.recipe.cookTime != null && item.recipe.cookTime <= 20) score += 2;
+        return score;
+    }
+
+    private String classify(Recipe recipe) {
+        Category category = database.categoryDao().findById(recipe.categoryId);
+        String text = (recipe.title + " " + (category == null ? "" : category.name)).toLowerCase(Locale.ROOT);
+        if (containsAny(text, "汤", "羹", "煲")) return "汤羹";
+        if (containsAny(text, "烘焙", "甜", "蛋糕", "布丁")) return "甜点";
+        if (containsAny(text, "减脂", "轻食", "西兰花", "青菜", "土豆", "豆腐")) return "素菜";
+        return "主菜";
+    }
+
+    private boolean matchesAny(String ingredientName, List<String> inventoryNames) {
+        for (String inventoryName : inventoryNames) if (ingredientMatches(ingredientName, inventoryName)) return true;
+        return false;
+    }
+
+    private boolean ingredientMatches(String first, String second) {
+        String left = normalizeIngredientName(first);
+        String right = normalizeIngredientName(second);
+        return left.equals(right) || left.contains(right) || right.contains(left);
+    }
+
+    private String normalizeIngredientName(String value) {
+        String name = value == null ? "" : value.trim().replaceAll("\\s+", "").toLowerCase(Locale.ROOT);
+        if ("西红柿".equals(name) || "蕃茄".equals(name)) name = "番茄";
+        if ("小青菜".equals(name) || "白菜".equals(name)) name = "青菜";
+        if ("大葱".equals(name)) name = "葱";
+        if ("生姜".equals(name)) name = "姜";
+        if ("蒜头".equals(name)) name = "蒜";
+        if (name.length() == 0) throw new IllegalArgumentException("食材名称不能为空");
+        if (name.length() > 30) throw new IllegalArgumentException("食材名称不能超过30字");
+        return name;
+    }
+
+    private String normalizeStorageType(String value) {
+        if (FRIDGE.equals(value) || FREEZER.equals(value) || PANTRY.equals(value)) return value;
+        return FRIDGE;
+    }
+
+    private int dishCountForGuests(int guestCount) {
+        if (guestCount <= 2) return 3;
+        if (guestCount <= 4) return 5;
+        if (guestCount <= 6) return 7;
+        return 9;
+    }
+
+    private int safeCookTime(Recipe recipe) { return recipe.cookTime == null ? 30 : recipe.cookTime; }
+    private boolean containsRecipe(List<FridgeRecommendation> values, long id) {
+        for (FridgeRecommendation item : values) if (item.recipe.id == id) return true;
+        return false;
+    }
+    private boolean containsAny(String value, String... needles) {
+        for (String needle : needles) if (value.contains(needle)) return true;
+        return false;
+    }
+    private String join(List<String> values) {
+        StringBuilder builder = new StringBuilder();
+        for (String value : values) {
+            if (builder.length() > 0) builder.append("、");
+            builder.append(value);
+        }
+        return builder.toString();
+    }
+    private Plan requiredPlan(long planId) {
+        Plan plan = database.planDao().findById(planId);
+        if (plan == null) throw new IllegalArgumentException("方案不存在");
+        return plan;
+    }
+
+    public static class SaveFridgeItemRequest {
+        public long id;
+        public long planId;
+        public String name;
+        public String amount;
+        public String storageType;
+    }
+    public static class FridgeRecommendation {
+        public Recipe recipe;
+        public String menuType;
+        public List<Ingredient> ingredients = new ArrayList<>();
+        public int matchedCount;
+        public int totalCount;
+        public boolean complete;
+        public List<Ingredient> missingIngredients = new ArrayList<>();
+    }
+    public static class BlindBoxResult { public FridgeRecommendation recommendation; }
+    public static class IngredientSummary {
+        public String name;
+        public String amount;
+        public List<String> amounts = new ArrayList<>();
+    }
+    public static class BanquetMenu {
+        public int guestCount;
+        public int recommendedDishCount;
+        public int totalCookTime;
+        public List<FridgeRecommendation> dishes = new ArrayList<>();
+        public List<FridgeRecommendation> candidates = new ArrayList<>();
+        public List<IngredientSummary> ingredients = new ArrayList<>();
+        public List<IngredientSummary> missingIngredients = new ArrayList<>();
     }
 }
 
@@ -1663,6 +2118,41 @@ public interface CookingSessionDao {
 }
 
 
+===== D:\work\codex_data\my\my-food\android\app\src\main\java\com\freecat\myrecipe\db\dao\FridgeItemDao.java =====
+package com.freecat.myrecipe.db.dao;
+
+import androidx.room.Dao;
+import androidx.room.Delete;
+import androidx.room.Insert;
+import androidx.room.Query;
+import androidx.room.Update;
+
+import com.freecat.myrecipe.db.entity.FridgeItem;
+
+import java.util.List;
+
+@Dao
+public interface FridgeItemDao {
+    @Insert
+    long insert(FridgeItem item);
+
+    @Update
+    void update(FridgeItem item);
+
+    @Query("DELETE FROM fridge_items WHERE id = :id")
+    void deleteById(long id);
+
+    @Query("SELECT * FROM fridge_items WHERE planId = :planId ORDER BY storageType ASC, updatedAt DESC, id DESC")
+    List<FridgeItem> listByPlan(long planId);
+
+    @Query("SELECT * FROM fridge_items WHERE planId = :planId AND name = :name LIMIT 1")
+    FridgeItem findByPlanAndName(long planId, String name);
+
+    @Query("SELECT * FROM fridge_items WHERE id = :id LIMIT 1")
+    FridgeItem findById(long id);
+}
+
+
 ===== D:\work\codex_data\my\my-food\android\app\src\main\java\com\freecat\myrecipe\db\dao\IngredientDao.java =====
 package com.freecat.myrecipe.db.dao;
 
@@ -1879,6 +2369,33 @@ public class CookingSession {
     public String status;
 }
 
+===== D:\work\codex_data\my\my-food\android\app\src\main\java\com\freecat\myrecipe\db\entity\FridgeItem.java =====
+package com.freecat.myrecipe.db.entity;
+
+import androidx.room.Entity;
+import androidx.room.ForeignKey;
+import androidx.room.Index;
+import androidx.room.PrimaryKey;
+
+@Entity(
+        tableName = "fridge_items",
+        foreignKeys = @ForeignKey(
+                entity = Plan.class,
+                parentColumns = "id",
+                childColumns = "planId",
+                onDelete = ForeignKey.CASCADE),
+        indices = {@Index(value = {"planId", "name"}, unique = true), @Index("planId")})
+public class FridgeItem {
+    @PrimaryKey(autoGenerate = true)
+    public long id;
+    public long planId;
+    public String name;
+    public String amount;
+    public String storageType;
+    public long updatedAt;
+}
+
+
 ===== D:\work\codex_data\my\my-food\android\app\src\main\java\com\freecat\myrecipe\db\entity\Ingredient.java =====
 package com.freecat.myrecipe.db.entity;
 
@@ -1973,13 +2490,16 @@ package com.freecat.myrecipe.db;
 import android.content.Context;
 
 import androidx.room.Database;
+import androidx.room.migration.Migration;
 import androidx.room.Room;
 import androidx.room.RoomDatabase;
+import androidx.sqlite.db.SupportSQLiteDatabase;
 
 import com.freecat.myrecipe.db.dao.CategoryDao;
 import com.freecat.myrecipe.db.dao.ActiveTimerDao;
 import com.freecat.myrecipe.db.dao.CookingSessionDao;
 import com.freecat.myrecipe.db.dao.IngredientDao;
+import com.freecat.myrecipe.db.dao.FridgeItemDao;
 import com.freecat.myrecipe.db.dao.PlanDao;
 import com.freecat.myrecipe.db.dao.RecipeDao;
 import com.freecat.myrecipe.db.dao.RecipeStepDao;
@@ -1987,16 +2507,29 @@ import com.freecat.myrecipe.db.entity.ActiveTimer;
 import com.freecat.myrecipe.db.entity.Category;
 import com.freecat.myrecipe.db.entity.CookingSession;
 import com.freecat.myrecipe.db.entity.Ingredient;
+import com.freecat.myrecipe.db.entity.FridgeItem;
 import com.freecat.myrecipe.db.entity.Plan;
 import com.freecat.myrecipe.db.entity.Recipe;
 import com.freecat.myrecipe.db.entity.RecipeStep;
 
 @Database(
-        entities = {Plan.class, Category.class, Recipe.class, Ingredient.class, RecipeStep.class, CookingSession.class, ActiveTimer.class},
-        version = 1,
+        entities = {Plan.class, Category.class, Recipe.class, Ingredient.class, RecipeStep.class, CookingSession.class, ActiveTimer.class, FridgeItem.class},
+        version = 2,
         exportSchema = false)
 public abstract class AppDatabase extends RoomDatabase {
     private static volatile AppDatabase instance;
+    private static final Migration MIGRATION_1_2 = new Migration(1, 2) {
+        @Override
+        public void migrate(SupportSQLiteDatabase database) {
+            database.execSQL("CREATE TABLE IF NOT EXISTS `fridge_items` ("
+                    + "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, "
+                    + "`planId` INTEGER NOT NULL, `name` TEXT, `amount` TEXT, "
+                    + "`storageType` TEXT, `updatedAt` INTEGER NOT NULL, "
+                    + "FOREIGN KEY(`planId`) REFERENCES `plans`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE)");
+            database.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_fridge_items_planId_name` ON `fridge_items` (`planId`, `name`)");
+            database.execSQL("CREATE INDEX IF NOT EXISTS `index_fridge_items_planId` ON `fridge_items` (`planId`)");
+        }
+    };
 
     public abstract PlanDao planDao();
 
@@ -2012,11 +2545,14 @@ public abstract class AppDatabase extends RoomDatabase {
 
     public abstract ActiveTimerDao activeTimerDao();
 
+    public abstract FridgeItemDao fridgeItemDao();
+
     public static AppDatabase getInstance(Context context) {
         if (instance == null) {
             synchronized (AppDatabase.class) {
                 if (instance == null) {
                     instance = Room.databaseBuilder(context.getApplicationContext(), AppDatabase.class, "blue_flavor_recipe.db")
+                            .addMigrations(MIGRATION_1_2)
                             .build();
                 }
             }
@@ -4396,6 +4932,9 @@ import CookingSessionPage from '../views/CookingSessionPage.vue'
 import DataSharePage from '../views/DataSharePage.vue'
 import ImportPreviewPage from '../views/ImportPreviewPage.vue'
 import GuidePage from '../views/GuidePage.vue'
+import FridgePage from '../views/FridgePage.vue'
+import BlindBoxPage from '../views/BlindBoxPage.vue'
+import BanquetPlannerPage from '../views/BanquetPlannerPage.vue'
 
 const router = createRouter({
   history: createWebHashHistory(),
@@ -4409,7 +4948,10 @@ const router = createRouter({
     { path: '/cooking', name: 'cooking', component: CookingSessionPage },
     { path: '/data-share', name: 'data-share', component: DataSharePage },
     { path: '/import-preview', name: 'import-preview', component: ImportPreviewPage },
-    { path: '/guide', name: 'guide', component: GuidePage }
+    { path: '/guide', name: 'guide', component: GuidePage },
+    { path: '/fridge', name: 'fridge', component: FridgePage },
+    { path: '/blind-box', name: 'blind-box', component: BlindBoxPage },
+    { path: '/banquet', name: 'banquet', component: BanquetPlannerPage }
   ]
 })
 
@@ -4486,6 +5028,12 @@ export function useAppStore() {
     getPlanRecipeCount: (planId) => callNative('getPlanRecipeCount', { planId }),
     getPlanImpact: (planId) => callNative('getPlanImpact', { planId }),
     getCategoryRecipeCount: (categoryId) => callNative('getCategoryRecipeCount', { categoryId }),
+    listFridgeItems: (planId = state.selectedPlanId) => callNative('listFridgeItems', { planId }),
+    saveFridgeItem: (item) => callNative('saveFridgeItem', item),
+    deleteFridgeItem: (id) => callNative('deleteFridgeItem', { id }),
+    getFridgeRecommendations: (planId = state.selectedPlanId) => callNative('getFridgeRecommendations', { planId }),
+    drawBlindBox: (payload) => callNative('drawBlindBox', { planId: state.selectedPlanId, ...payload }),
+    generateBanquetMenu: (payload) => callNative('generateBanquetMenu', { planId: state.selectedPlanId, ...payload }),
     getRecipeDetail: (recipeId) => callNative('getRecipeDetail', { recipeId }),
     async saveRecipe(recipe) {
       const detail = await callNative('saveRecipe', recipe)
@@ -4555,6 +5103,7 @@ const mockState = {
   recipes: [],
   ingredients: [],
   steps: [],
+  fridgeItems: [],
   selectedPlanId: 0,
   cookingSession: null,
   activeTimer: null,
@@ -4578,6 +5127,28 @@ function imageFileUrl(value) {
 
 export function imageUrl(value) {
   return imageFileUrl(value)
+}
+
+export async function copyText(value) {
+  const text = String(value || '')
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text)
+      return
+    } catch {
+      // Android WebView may not expose clipboard permission; use the DOM fallback below.
+    }
+  }
+  const textarea = document.createElement('textarea')
+  textarea.value = text
+  textarea.setAttribute('readonly', '')
+  textarea.style.position = 'fixed'
+  textarea.style.opacity = '0'
+  document.body.appendChild(textarea)
+  textarea.select()
+  const copied = document.execCommand('copy')
+  textarea.remove()
+  if (!copied) throw new Error('无法访问剪贴板')
 }
 
 function createDefaultCategories(planId) {
@@ -4738,6 +5309,93 @@ function normalizeIngredients(items) {
     if (name) result.push({ name, amount: String(item?.amount || '').trim() })
     return result
   }, [])
+}
+
+function normalizeFridgeName(value) {
+  let name = requiredText(value, '食材名称', 30).replace(/\s+/g, '').toLowerCase()
+  const aliases = { 西红柿: '番茄', 蕃茄: '番茄', 小青菜: '青菜', 白菜: '青菜', 大葱: '葱', 生姜: '姜', 蒜头: '蒜' }
+  return aliases[name] || name
+}
+
+function fridgeNames(planId) {
+  return mockState.fridgeItems.filter((item) => item.planId === Number(planId)).map((item) => item.name)
+}
+
+function ingredientMatches(left, right) {
+  const first = normalizeFridgeName(left)
+  const second = normalizeFridgeName(right)
+  return first === second || first.includes(second) || second.includes(first)
+}
+
+function mockFridgeRecommendations(planId) {
+  getMockPlan(planId)
+  const names = fridgeNames(planId)
+  const values = mockState.recipes.filter((recipe) => recipe.planId === Number(planId)).map((recipe) => {
+    const ingredients = mockState.ingredients.filter((item) => item.recipeId === recipe.id).sort((left, right) => left.sortOrder - right.sortOrder)
+    const missingIngredients = ingredients.filter((item) => !names.some((name) => ingredientMatches(item.name, name)))
+    return { recipe: clone(recipe), menuType: mockRecipeType(recipe), ingredients: clone(ingredients), matchedCount: ingredients.length - missingIngredients.length, totalCount: ingredients.length, complete: missingIngredients.length === 0, missingIngredients: clone(missingIngredients) }
+  })
+  return values.sort((left, right) => {
+    const leftRate = left.totalCount ? left.matchedCount / left.totalCount : 0
+    const rightRate = right.totalCount ? right.matchedCount / right.totalCount : 0
+    return rightRate - leftRate || right.matchedCount - left.matchedCount || Number(left.recipe.cookTime || 30) - Number(right.recipe.cookTime || 30)
+  })
+}
+
+function mockBlindBox(payload) {
+  const all = mockFridgeRecommendations(payload.planId)
+  const max = Number(payload.maxCookTimeMinutes || 0)
+  let candidates = all.filter((item) => !max || (item.recipe.cookTime && item.recipe.cookTime <= max))
+  const withoutPrevious = candidates.filter((item) => item.recipe.id !== Number(payload.excludeRecipeId || 0))
+  if (withoutPrevious.length) candidates = withoutPrevious
+  if (!candidates.length) throw new Error('没有符合条件的菜谱，请放宽制作时间后重试')
+  if (payload.preferFridge) {
+    const best = Math.max(...candidates.map((item) => item.matchedCount))
+    candidates = candidates.filter((item) => item.matchedCount === best)
+  }
+  return { recommendation: clone(candidates[Math.floor(Math.random() * candidates.length)]) }
+}
+
+function mockRecipeType(recipe) {
+  const category = mockState.categories.find((item) => item.id === recipe.categoryId)?.name || ''
+  const text = `${recipe.title} ${category}`
+  if (/汤|羹|煲/.test(text)) return '汤羹'
+  if (/烘焙|甜|蛋糕|布丁/.test(text)) return '甜点'
+  if (/减脂|轻食|西兰花|青菜|土豆|豆腐/.test(text)) return '素菜'
+  return '主菜'
+}
+
+function mockTasteScore(item, tags) {
+  if (!tags.length) return 0
+  const category = mockState.categories.find((value) => value.id === item.recipe.categoryId)?.name || ''
+  const text = `${item.recipe.title} ${item.recipe.notes || ''} ${category} ${item.ingredients.map((value) => value.name).join(' ')}`
+  const rules = { 清淡鲜美: /清蒸|豆腐|青菜|西兰花|鲜/, 家常下饭: /家常|红烧|炒|下饭/, 香辣过瘾: /辣|麻婆|豆瓣|花椒/, 减脂轻食: /减脂|鸡胸|沙拉|轻食/, 暖胃汤羹: /汤|羹|煲/ }
+  return tags.reduce((score, tag) => score + ((tag === '快手省时' && Number(item.recipe.cookTime || 30) <= 20) || rules[tag]?.test(text) ? 2 : 0), 0)
+}
+
+function mergeMockIngredients(dishes, missingOnly) {
+  const values = new Map()
+  dishes.forEach((dish) => (missingOnly ? dish.missingIngredients : dish.ingredients).forEach((ingredient) => {
+    const key = normalizeFridgeName(ingredient.name)
+    const item = values.get(key) || { name: ingredient.name, amounts: [] }
+    if (ingredient.amount && !item.amounts.includes(ingredient.amount)) item.amounts.push(ingredient.amount)
+    values.set(key, item)
+  }))
+  return [...values.values()].map((item) => ({ name: item.name, amount: item.amounts.join('、'), amounts: item.amounts }))
+}
+
+function mockBanquetMenu(payload) {
+  const target = Number(payload.guestCount) <= 2 ? 3 : Number(payload.guestCount) <= 4 ? 5 : Number(payload.guestCount) <= 6 ? 7 : 9
+  const tags = Array.isArray(payload.tasteTags) ? payload.tasteTags : []
+  const candidates = mockFridgeRecommendations(payload.planId).sort((left, right) => mockTasteScore(right, tags) - mockTasteScore(left, tags) || (payload.preferFridge ? right.matchedCount - left.matchedCount : 0) || Number(left.recipe.cookTime || 30) - Number(right.recipe.cookTime || 30))
+  if (!candidates.length) throw new Error('当前方案还没有菜谱，先添加菜谱再生成菜单')
+  const dishes = []
+  ;['主菜', '素菜', '汤羹', '甜点'].forEach((type) => {
+    const candidate = candidates.find((item) => item.menuType === type && !dishes.some((dish) => dish.recipe.id === item.recipe.id))
+    if (candidate && dishes.length < target) dishes.push(candidate)
+  })
+  candidates.forEach((item) => { if (dishes.length < target && !dishes.some((dish) => dish.recipe.id === item.recipe.id)) dishes.push(item) })
+  return clone({ guestCount: Number(payload.guestCount), recommendedDishCount: target, dishes, candidates, totalCookTime: dishes.reduce((total, item) => total + Number(item.recipe.cookTime || 30), 0), ingredients: mergeMockIngredients(dishes, false), missingIngredients: mergeMockIngredients(dishes, true) })
 }
 
 function normalizeSteps(items) {
@@ -4948,6 +5606,7 @@ function callMock(method, payload) {
     mockState.recipes = mockState.recipes.filter((item) => item.planId !== plan.id)
     mockState.ingredients = mockState.ingredients.filter((item) => !recipeIds.includes(item.recipeId))
     mockState.steps = mockState.steps.filter((item) => !recipeIds.includes(item.recipeId))
+    mockState.fridgeItems = mockState.fridgeItems.filter((item) => item.planId !== plan.id)
     if (mockState.selectedPlanId === plan.id) mockState.selectedPlanId = mockState.plans[0].id
     return mockBootstrap()
   }
@@ -5009,6 +5668,44 @@ function callMock(method, payload) {
     getMockCategory(payload.categoryId)
     return mockState.recipes.filter((recipe) => recipe.categoryId === Number(payload.categoryId)).length
   }
+  if (method === 'listFridgeItems') {
+    getMockPlan(payload.planId)
+    return clone(mockState.fridgeItems.filter((item) => item.planId === Number(payload.planId)).sort((left, right) => right.updatedAt - left.updatedAt))
+  }
+  if (method === 'saveFridgeItem') {
+    const plan = getMockPlan(payload.planId)
+    const name = normalizeFridgeName(payload.name)
+    const amount = String(payload.amount || '').trim()
+    if (amount.length > 60) throw new Error('数量或备注不能超过60字')
+    const storageType = ['fridge', 'freezer', 'pantry'].includes(payload.storageType) ? payload.storageType : 'fridge'
+    const existing = mockState.fridgeItems.find((item) => item.planId === plan.id && item.name === name)
+    const id = Number(payload.id || 0)
+    const item = id ? mockState.fridgeItems.find((value) => value.id === id && value.planId === plan.id) : null
+    if (id && !item) throw new Error('库存食材不存在')
+    if (existing && existing !== item) {
+      existing.amount = amount
+      existing.storageType = storageType
+      existing.updatedAt = now
+      if (item) mockState.fridgeItems = mockState.fridgeItems.filter((value) => value.id !== item.id)
+      return clone(existing)
+    }
+    const target = item || { id: nextId(), planId: plan.id }
+    target.name = name
+    target.amount = amount
+    target.storageType = storageType
+    target.updatedAt = now
+    if (!item) mockState.fridgeItems.push(target)
+    return clone(target)
+  }
+  if (method === 'deleteFridgeItem') {
+    const index = mockState.fridgeItems.findIndex((item) => item.id === Number(payload.id))
+    if (index < 0) throw new Error('库存食材不存在')
+    mockState.fridgeItems.splice(index, 1)
+    return true
+  }
+  if (method === 'getFridgeRecommendations') return clone(mockFridgeRecommendations(payload.planId))
+  if (method === 'drawBlindBox') return mockBlindBox(payload)
+  if (method === 'generateBanquetMenu') return mockBanquetMenu(payload)
   if (method === 'getRecipeDetail') return recipeDetail(payload.recipeId)
   if (method === 'saveRecipe') return saveMockRecipe(payload)
   if (method === 'deleteRecipe') {
@@ -5176,6 +5873,158 @@ export function callNative(method, payload = {}) {
     }
   })
 }
+
+
+===== D:\work\codex_data\my\my-food\frontend\src\views\BanquetPlannerPage.vue =====
+<script setup>
+import { computed, ref } from 'vue'
+import { showFailToast, showSuccessToast } from 'vant'
+import { useRouter } from 'vue-router'
+import { useAppStore } from '../stores/app'
+import { copyText } from '../utils/bridge'
+
+const router = useRouter()
+const store = useAppStore()
+const guestCount = ref(4)
+const tasteTags = ref([])
+const preferFridge = ref(true)
+const loading = ref(false)
+const menu = ref(null)
+const pickerVisible = ref(false)
+const guestOptions = [{ label: '2人', value: 2 }, { label: '3-4人', value: 4 }, { label: '5-6人', value: 6 }, { label: '8人以上', value: 8 }]
+const tagOptions = ['清淡鲜美', '家常下饭', '香辣过瘾', '减脂轻食', '暖胃汤羹', '快手省时']
+const availableRecipes = computed(() => menu.value?.candidates || [])
+
+async function generate() {
+  loading.value = true
+  try {
+    menu.value = await store.generateBanquetMenu({ guestCount: guestCount.value, tasteTags: tasteTags.value, preferFridge: preferFridge.value })
+  } catch (error) {
+    showFailToast(error.message || '生成菜单失败')
+  } finally {
+    loading.value = false
+  }
+}
+
+function replaceDish(index) {
+  if (!menu.value) return
+  const used = menu.value.dishes.map((item) => item.recipe.id)
+  const next = menu.value.candidates.find((item) => item.menuType === menu.value.dishes[index].menuType && item.recipe.id !== menu.value.dishes[index].recipe.id && !used.includes(item.recipe.id))
+  if (!next) return showFailToast('没有其他符合条件的菜谱了')
+  menu.value.dishes.splice(index, 1, next)
+  rebuildSummary()
+}
+
+function removeDish(index) { menu.value.dishes.splice(index, 1); rebuildSummary() }
+function addDish(item) {
+  if (menu.value.dishes.some((dish) => dish.recipe.id === item.recipe.id)) return showFailToast('这道菜已在菜单中')
+  menu.value.dishes.push(item)
+  pickerVisible.value = false
+  rebuildSummary()
+}
+
+function rebuildSummary() {
+  if (!menu.value) return
+  const merged = (missingOnly) => {
+    const values = new Map()
+    menu.value.dishes.forEach((dish) => (missingOnly ? dish.missingIngredients : dish.ingredients).forEach((ingredient) => {
+      const item = values.get(ingredient.name) || { name: ingredient.name, amounts: [] }
+      if (ingredient.amount && !item.amounts.includes(ingredient.amount)) item.amounts.push(ingredient.amount)
+      values.set(ingredient.name, item)
+    }))
+    return [...values.values()].map((item) => ({ ...item, amount: item.amounts.join('、') }))
+  }
+  menu.value.totalCookTime = menu.value.dishes.reduce((total, item) => total + Number(item.recipe.cookTime || 30), 0)
+  menu.value.ingredients = merged(false)
+  menu.value.missingIngredients = merged(true)
+}
+
+async function copyMenu() {
+  if (!menu.value) return
+  const recipes = menu.value.dishes.map((dish, index) => `${index + 1}. ${dish.recipe.title}`).join('\n')
+  const missing = menu.value.missingIngredients.map((item) => `- ${item.name}${item.amount ? ` ${item.amount}` : ''}`).join('\n') || '无需补货'
+  try {
+    await copyText(`聚餐菜单\n${recipes}\n\n缺料采购清单\n${missing}`)
+    showSuccessToast('菜单与采购清单已复制')
+  } catch { showFailToast('无法访问剪贴板，请手动复制') }
+}
+</script>
+
+<template>
+  <section class="page banquet-page">
+    <van-nav-bar title="聚餐配菜" left-text="返回" left-arrow @click-left="router.back()" />
+    <section class="planner-card">
+      <h1>一起吃顿好饭</h1><p>按人数、口味和冰箱库存生成一份可编辑菜单。</p>
+      <h2>用餐人数</h2><div class="capsules"><button v-for="item in guestOptions" :key="item.value" type="button" :class="{ active: guestCount === item.value }" @click="guestCount = item.value">{{ item.label }}</button></div>
+      <h2>口味与风格</h2><div class="capsules"><button v-for="tag in tagOptions" :key="tag" type="button" :class="{ active: tasteTags.includes(tag) }" @click="tasteTags = tasteTags.includes(tag) ? tasteTags.filter((item) => item !== tag) : [...tasteTags, tag]">{{ tag }}</button></div>
+      <div class="switch-row"><span>库存优先<small>优先安排冰箱已有食材多的菜</small></span><van-switch v-model="preferFridge" active-color="#6B8E9B" /></div>
+      <van-button block type="primary" :loading="loading" @click="generate">生成聚餐菜单</van-button>
+    </section>
+    <template v-if="menu">
+      <section class="menu-summary"><span>推荐 {{ menu.recommendedDishCount }} 道</span><span>预计总耗时 {{ menu.totalCookTime }} 分钟</span></section>
+      <section class="menu-card"><h2>今日菜单</h2><article v-for="(dish, index) in menu.dishes" :key="dish.recipe.id" class="dish-row"><span class="dish-index">{{ String(index + 1).padStart(2, '0') }}</span><button type="button" @click="router.push(`/recipe/${dish.recipe.id}`)"><strong>{{ dish.recipe.title }}</strong><small>已有 {{ dish.matchedCount }}/{{ dish.totalCount }} 种食材</small></button><div><button type="button" @click="replaceDish(index)">换一道</button><button type="button" @click="removeDish(index)">移除</button></div></article><van-button block plain type="primary" icon="plus" @click="pickerVisible = true">手动添加菜谱</van-button></section>
+      <section class="menu-card"><h2>合并食材</h2><p class="ingredient-list">{{ menu.ingredients.map((item) => `${item.name}${item.amount ? `（${item.amount}）` : ''}`).join('、') || '暂无食材' }}</p></section>
+      <section class="menu-card shopping-card"><h2>冰箱缺料采购清单</h2><p>{{ menu.missingIngredients.map((item) => `${item.name}${item.amount ? ` ${item.amount}` : ''}`).join('、') || '库存充足，无需补货' }}</p><van-button block plain type="primary" @click="copyMenu">复制菜单与采购清单</van-button></section>
+    </template>
+    <van-popup v-model:show="pickerVisible" position="bottom" round><section class="recipe-picker safe-area-bottom"><h2>添加菜谱</h2><van-cell v-for="item in availableRecipes" :key="item.recipe.id" :title="item.recipe.title" :label="`已有 ${item.matchedCount}/${item.totalCount} 种食材`" is-link @click="addDish(item)" /></section></van-popup>
+  </section>
+</template>
+
+<style scoped>
+.banquet-page { padding-bottom: 36px; }.planner-card, .menu-card { margin: 16px 20px; padding: 16px; border: 1px solid var(--hairline-border); border-radius: 14px; background: var(--card-background); box-shadow: var(--card-shadow); }.planner-card h1 { margin: 0; color: var(--text-primary); font-size: 23px; }.planner-card > p { margin: 8px 0 20px; color: var(--text-secondary); line-height: 1.6; }.planner-card h2, .menu-card h2 { margin: 17px 0 9px; color: var(--text-primary); font-size: 16px; }.planner-card h2:first-of-type, .menu-card h2 { margin-top: 0; }.capsules { display: flex; flex-wrap: wrap; gap: 8px; }.capsules button { padding: 8px 10px; border: 1px solid var(--hairline-border); border-radius: 18px; background: #fff; color: var(--text-secondary); }.capsules button.active { border-color: var(--brand-color); background: var(--brand-color); color: #fff; }.switch-row { display: flex; margin: 20px 0; align-items: center; justify-content: space-between; color: var(--text-primary); font-size: 14px; }.switch-row small { display: block; margin-top: 4px; color: var(--text-secondary); font-size: 12px; }.planner-card :deep(.van-button) { height: 46px; border-radius: 23px; }.menu-summary { display: flex; margin: 0 20px; gap: 8px; }.menu-summary span { padding: 6px 9px; border-radius: 12px; background: var(--brand-soft); color: var(--brand-color); font-size: 12px; }.dish-row { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 10px; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--hairline-border); }.dish-row > button { min-width: 0; border: 0; background: transparent; color: var(--text-primary); text-align: left; }.dish-row strong, .dish-row small { display: block; }.dish-row small { margin-top: 4px; color: var(--text-secondary); font-size: 12px; }.dish-index { display: flex; width: 30px; height: 28px; align-items: center; justify-content: center; border-radius: 7px; background: var(--brand-soft); color: var(--brand-color); font-size: 12px; font-weight: 700; }.dish-row > div { grid-column: 2; display: flex; gap: 8px; }.dish-row > div button { padding: 0; border: 0; background: transparent; color: var(--wood-color); font-size: 12px; }.menu-card > :deep(.van-button) { margin-top: 14px; border-radius: 21px; }.ingredient-list, .shopping-card p { margin: 0; color: var(--text-secondary); line-height: 1.7; }.shopping-card { background: #f5f2ec; }.recipe-picker { padding: 20px 0 0; }.recipe-picker h2 { margin: 0 20px 12px; color: var(--text-primary); font-size: 18px; }
+</style>
+
+
+===== D:\work\codex_data\my\my-food\frontend\src\views\BlindBoxPage.vue =====
+<script setup>
+import { ref } from 'vue'
+import { showFailToast } from 'vant'
+import { useRouter } from 'vue-router'
+import { useAppStore } from '../stores/app'
+
+const router = useRouter()
+const store = useAppStore()
+const maxCookTimeMinutes = ref(30)
+const preferFridge = ref(true)
+const loading = ref(false)
+const result = ref(null)
+const options = [{ label: '15分钟内', value: 15 }, { label: '30分钟内', value: 30 }, { label: '45分钟内', value: 45 }, { label: '60分钟内', value: 60 }, { label: '不限时间', value: 0 }]
+
+async function draw() {
+  loading.value = true
+  try {
+    result.value = await store.drawBlindBox({ maxCookTimeMinutes: maxCookTimeMinutes.value, preferFridge: preferFridge.value, excludeRecipeId: result.value?.recommendation?.recipe?.id || 0 })
+  } catch (error) {
+    showFailToast(error.message || '抽取失败')
+  } finally {
+    loading.value = false
+  }
+}
+</script>
+
+<template>
+  <section class="page blind-box-page">
+    <van-nav-bar title="菜品盲盒" left-text="返回" left-arrow @click-left="router.back()" />
+    <section class="blind-card settings-card">
+      <span class="eyebrow">TODAY'S RECIPE</span><h1>今天吃什么？</h1><p>选一个做菜时间，让盲盒替你决定。</p>
+      <h2>最大制作时间</h2><div class="time-options"><button v-for="item in options" :key="item.value" type="button" :class="{ active: maxCookTimeMinutes === item.value }" @click="maxCookTimeMinutes = item.value">{{ item.label }}</button></div>
+      <div class="preference-row"><span><strong>优先冰箱现有食材</strong><small>优先抽取缺料更少的菜谱</small></span><van-switch v-model="preferFridge" active-color="#6B8E9B" /></div>
+      <van-button block type="primary" :loading="loading" @click="draw">抽取今日菜谱盲盒</van-button>
+    </section>
+    <transition name="reveal">
+      <section v-if="result?.recommendation" class="blind-card result-card">
+        <span class="result-label">今日揭晓</span><h2>{{ result.recommendation.recipe.title }}</h2>
+        <p>已有 {{ result.recommendation.matchedCount }}/{{ result.recommendation.totalCount }} 种食材<span v-if="result.recommendation.missingIngredients.length"> · 缺 {{ result.recommendation.missingIngredients.length }} 样</span></p>
+        <div class="result-actions"><van-button plain type="primary" @click="router.push(`/recipe/${result.recommendation.recipe.id}`)">查看做法</van-button><van-button type="primary" @click="router.push(`/recipe/${result.recommendation.recipe.id}`)">立即开始制作</van-button></div>
+        <button class="redraw" type="button" @click="draw">换一个</button>
+      </section>
+    </transition>
+  </section>
+</template>
+
+<style scoped>
+.blind-box-page { padding-bottom: 36px; }.blind-card { margin: 16px 20px; padding: 20px; border: 1px solid var(--hairline-border); border-radius: 14px; background: var(--card-background); box-shadow: var(--card-shadow); }.eyebrow, .result-label { color: var(--wood-color); font-size: 11px; letter-spacing: 1px; }.settings-card h1 { margin: 7px 0; color: var(--text-primary); font-size: 25px; }.settings-card > p { margin: 0 0 22px; color: var(--text-secondary); line-height: 1.6; }.settings-card h2 { margin: 0 0 10px; color: var(--text-primary); font-size: 16px; }.time-options { display: flex; flex-wrap: wrap; gap: 8px; }.time-options button { padding: 8px 10px; border: 1px solid var(--hairline-border); border-radius: 18px; background: #fff; color: var(--text-secondary); }.time-options button.active { border-color: var(--brand-color); background: var(--brand-color); color: #fff; }.preference-row { display: flex; margin: 22px 0; align-items: center; justify-content: space-between; }.preference-row strong, .preference-row small { display: block; }.preference-row strong { color: var(--text-primary); font-size: 14px; }.preference-row small { margin-top: 4px; color: var(--text-secondary); font-size: 12px; }.settings-card :deep(.van-button) { height: 46px; border-radius: 23px; }.result-card { text-align: center; }.result-card h2 { margin: 12px 0 8px; color: var(--text-primary); font-size: 25px; }.result-card p { margin: 0; color: var(--text-secondary); }.result-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 22px; }.result-actions :deep(.van-button) { height: 42px; border-radius: 21px; }.redraw { margin-top: 16px; border: 0; background: transparent; color: var(--brand-color); font-size: 14px; }.reveal-enter-active { transition: all .25s ease; }.reveal-enter-from { opacity: 0; transform: translateY(12px); }
+</style>
 
 
 ===== D:\work\codex_data\my\my-food\frontend\src\views\CategoryManagePage.vue =====
@@ -5681,6 +6530,159 @@ async function exportBackup() {
 </style>
 
 
+===== D:\work\codex_data\my\my-food\frontend\src\views\FridgePage.vue =====
+<script setup>
+import { computed, onMounted, reactive, ref } from 'vue'
+import { showConfirmDialog, showFailToast, showSuccessToast } from 'vant'
+import { useRouter } from 'vue-router'
+import { useAppStore } from '../stores/app'
+
+const router = useRouter()
+const store = useAppStore()
+const activeTab = ref('inventory')
+const loading = ref(false)
+const saving = ref(false)
+const keyword = ref('')
+const completeOnly = ref(false)
+const editorVisible = ref(false)
+const items = ref([])
+const recommendations = ref([])
+const form = reactive({ id: 0, name: '', amount: '', storageType: 'fridge' })
+const quickItems = ['鸡蛋', '番茄', '土豆', '五花肉', '鸡胸肉', '青菜', '豆腐', '葱', '姜', '蒜']
+const storageLabels = { fridge: '冷藏', freezer: '冷冻', pantry: '常温' }
+
+const filteredItems = computed(() => items.value.filter((item) => item.name.includes(keyword.value.trim())))
+const groupedItems = computed(() => ['fridge', 'freezer', 'pantry'].map((storageType) => ({
+  storageType,
+  label: storageLabels[storageType],
+  items: filteredItems.value.filter((item) => item.storageType === storageType)
+})).filter((group) => group.items.length))
+const visibleRecommendations = computed(() => completeOnly.value ? recommendations.value.filter((item) => item.complete) : recommendations.value)
+
+async function load() {
+  if (!store.state.initialized) await store.refresh()
+  if (!store.state.selectedPlanId) return
+  loading.value = true
+  try {
+    const [inventory, result] = await Promise.all([store.listFridgeItems(), store.getFridgeRecommendations()])
+    items.value = inventory
+    recommendations.value = result
+  } catch (error) {
+    showFailToast(error.message || '读取冰箱失败')
+  } finally {
+    loading.value = false
+  }
+}
+
+function openAdd(name = '') {
+  form.id = 0
+  form.name = name
+  form.amount = ''
+  form.storageType = 'fridge'
+  editorVisible.value = true
+}
+
+function openEdit(item) {
+  form.id = item.id
+  form.name = item.name
+  form.amount = item.amount || ''
+  form.storageType = item.storageType
+  editorVisible.value = true
+}
+
+async function saveItem() {
+  if (saving.value) return
+  saving.value = true
+  try {
+    await store.saveFridgeItem({ ...form, planId: store.state.selectedPlanId })
+    editorVisible.value = false
+    showSuccessToast('已更新冰箱')
+    await load()
+  } catch (error) {
+    showFailToast(error.message || '保存失败')
+  } finally {
+    saving.value = false
+  }
+}
+
+async function removeItem(item) {
+  try {
+    await showConfirmDialog({ title: '移除食材', message: `确定从冰箱移除“${item.name}”吗？`, confirmButtonText: '移除' })
+    await store.deleteFridgeItem(item.id)
+    await load()
+  } catch (error) {
+    if (error?.message) showFailToast(error.message)
+  }
+}
+
+onMounted(load)
+</script>
+
+<template>
+  <section class="page fridge-page">
+    <van-nav-bar title="我的冰箱" left-text="返回" left-arrow @click-left="router.back()" />
+    <van-tabs v-model:active="activeTab" class="fridge-tabs" shrink>
+      <van-tab title="冰箱库存" name="inventory">
+        <section class="fridge-card quick-card">
+          <h2>快捷补货</h2>
+          <div class="quick-tags"><button v-for="name in quickItems" :key="name" type="button" @click="openAdd(name)">{{ name }}</button></div>
+        </section>
+        <section class="fridge-card inventory-card">
+          <van-search v-model="keyword" placeholder="搜索冰箱食材" />
+          <van-loading v-if="loading" class="page-loading" vertical>正在读取库存</van-loading>
+          <template v-else-if="groupedItems.length">
+            <section v-for="group in groupedItems" :key="group.storageType" class="storage-group">
+              <h2><van-icon :name="group.storageType === 'freezer' ? 'diamond-o' : group.storageType === 'pantry' ? 'bag-o' : 'records-o'" /> {{ group.label }}</h2>
+              <button v-for="item in group.items" :key="item.id" class="inventory-row" type="button" @click="openEdit(item)">
+                <span>{{ item.name }}</span><small>{{ item.amount || '数量未填写' }}</small><van-icon name="edit" />
+              </button>
+            </section>
+          </template>
+          <van-empty v-else description="冰箱还是空的，先添加常备食材吧" />
+        </section>
+        <van-button class="add-fridge" round type="primary" icon="plus" @click="openAdd()">添加食材</van-button>
+      </van-tab>
+      <van-tab title="余料能做什么" name="recommendations">
+        <section class="recommend-toolbar">
+          <p>按现有食材匹配度排序</p>
+          <van-switch v-model="completeOnly" size="20px" active-color="#6B8E9B" /><span>材料齐全</span>
+        </section>
+        <van-loading v-if="loading" class="page-loading" vertical>正在匹配菜谱</van-loading>
+        <section v-else-if="visibleRecommendations.length" class="recommend-list">
+          <article v-for="item in visibleRecommendations" :key="item.recipe.id" class="recommend-card" @click="router.push(`/recipe/${item.recipe.id}`)">
+            <div><h2>{{ item.recipe.title }}</h2><p>已有 {{ item.matchedCount }}/{{ item.totalCount }} 种食材</p></div>
+            <span :class="{ complete: item.complete }">{{ item.complete ? '材料齐全' : `缺 ${item.missingIngredients.length} 样` }}</span>
+            <small v-if="!item.complete">{{ item.missingIngredients.map((ingredient) => ingredient.name).join('、') }}</small>
+          </article>
+        </section>
+        <van-empty v-else description="暂时没有符合条件的菜谱" />
+      </van-tab>
+    </van-tabs>
+    <van-popup v-model:show="editorVisible" position="bottom" round>
+      <section class="fridge-editor safe-area-bottom">
+        <h2>{{ form.id ? '编辑食材' : '添加食材' }}</h2>
+        <van-field v-model="form.name" label="食材" placeholder="例如：番茄" maxlength="30" />
+        <van-field v-model="form.amount" label="数量/备注" placeholder="例如：2个、500g" maxlength="60" />
+        <div class="storage-picker"><span>存放区域</span><button v-for="(label, key) in storageLabels" :key="key" type="button" :class="{ active: form.storageType === key }" @click="form.storageType = key">{{ label }}</button></div>
+        <div class="editor-actions"><van-button v-if="form.id" plain type="danger" @click="removeItem(form); editorVisible = false">删除</van-button><van-button type="primary" :loading="saving" @click="saveItem">保存</van-button></div>
+      </section>
+    </van-popup>
+  </section>
+</template>
+
+<style scoped>
+.fridge-page { padding-bottom: 100px; }
+.fridge-tabs :deep(.van-tabs__nav) { margin: 0 20px; border: 1px solid var(--hairline-border); border-radius: 12px; background: var(--card-background); }
+.fridge-tabs :deep(.van-tabs__line) { background: var(--brand-color); }
+.fridge-card, .recommend-card { margin: 16px 20px; padding: 16px; border: 1px solid var(--hairline-border); border-radius: 14px; background: var(--card-background); box-shadow: var(--card-shadow); }
+.fridge-card h2, .recommend-card h2 { margin: 0; color: var(--text-primary); font-size: 17px; }
+.quick-tags { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }.quick-tags button, .storage-picker button { padding: 7px 11px; border: 1px solid var(--hairline-border); border-radius: 18px; background: #fff; color: var(--text-secondary); }.storage-picker button.active { border-color: var(--brand-color); background: var(--brand-color); color: #fff; }
+.inventory-card { padding: 0 16px 12px; }.inventory-card :deep(.van-search) { padding: 12px 0; }.storage-group h2 { margin: 13px 0 6px; color: var(--brand-color); font-size: 14px; }.inventory-row { display: grid; width: 100%; grid-template-columns: minmax(0, 1fr) auto 20px; gap: 8px; min-height: 46px; align-items: center; border: 0; border-bottom: 1px solid var(--hairline-border); background: transparent; color: var(--text-primary); text-align: left; }.inventory-row small { color: var(--text-secondary); }.inventory-row:last-child { border-bottom: 0; }
+.add-fridge { position: fixed; right: 20px; bottom: max(24px, calc(env(safe-area-inset-bottom) + 14px)); min-width: 120px; }.recommend-toolbar { display: flex; margin: 16px 20px 0; align-items: center; gap: 8px; color: var(--text-secondary); font-size: 13px; }.recommend-toolbar p { flex: 1; margin: 0; }.recommend-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 7px; }.recommend-card p { margin: 7px 0 0; color: var(--text-secondary); font-size: 13px; }.recommend-card > span { align-self: start; padding: 4px 8px; border-radius: 12px; background: var(--wood-soft); color: #9a714c; font-size: 12px; }.recommend-card > span.complete { background: var(--brand-soft); color: var(--brand-color); }.recommend-card small { grid-column: 1 / -1; color: #9a714c; font-size: 12px; }
+.fridge-editor { padding: 20px; }.fridge-editor h2 { margin: 0 0 12px; color: var(--text-primary); font-size: 18px; }.fridge-editor :deep(.van-cell) { padding: 12px 0; }.storage-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 16px 0; color: var(--text-primary); }.storage-picker > span { width: 100%; }.editor-actions { display: grid; grid-template-columns: 1fr 2fr; gap: 10px; }.editor-actions :deep(.van-button) { height: 44px; border-radius: 22px; }
+</style>
+
+
 ===== D:\work\codex_data\my\my-food\frontend\src\views\GuidePage.vue =====
 <script setup>
 import { useRouter } from 'vue-router'
@@ -5727,6 +6729,36 @@ const guides = [
       '点击首页左侧竖向分类标签，可与搜索条件叠加筛选。'
     ],
     tip: '例如先选“汤羹煲仔”，再搜索“排骨”，就能更快缩小范围。'
+  },
+  {
+    icon: 'balance-o',
+    title: '我的冰箱与余料推荐',
+    steps: [
+      '点击首页搜索框下方“我的冰箱”，按冷藏、冷冻或常温记录现有食材。',
+      '常见食材可通过快捷标签一键录入，也能填写数量或备注。',
+      '切换到“余料能做什么”，按已有食材匹配度查看菜谱与缺料。'
+    ],
+    tip: '菜谱详情的食材清单也会显示“已有”或“缺料”，并可复制采购清单。'
+  },
+  {
+    icon: 'gift-o',
+    title: '菜品盲盒',
+    steps: [
+      '点击首页“菜品盲盒”，选择 15、30、45、60 分钟内或不限时间。',
+      '开启“优先冰箱现有食材”，优先抽取缺料更少的菜谱。',
+      '抽取后可换一个，或直接进入做法并开始制作。'
+    ],
+    tip: '连续抽取会尽量避开刚刚抽到的同一道菜。'
+  },
+  {
+    icon: 'friends-o',
+    title: '聚餐配菜菜单',
+    steps: [
+      '点击首页“聚餐配菜”，选择用餐人数、口味风格与库存优先。',
+      '系统会平衡主菜、素菜、汤羹和甜点，生成可编辑的菜单。',
+      '可为单道菜换一道、移除或手动补充，并复制菜单和采购清单。'
+    ],
+    tip: '菜单会自动合并所有食材，并把冰箱中缺少的食材汇总为采购清单。'
   },
   {
     icon: 'clock-o',
@@ -5966,6 +6998,7 @@ const searching = ref(false)
 const timerPopupVisible = ref(false)
 const timerBusy = ref(false)
 const customMinutes = ref('')
+const fridgeItemCount = ref(0)
 let searchTimer = null
 let searchSequence = 0
 
@@ -6041,6 +7074,15 @@ async function openTimerPopup() {
     timerPopupVisible.value = true
   } catch (error) {
     showFailToast(error.message || '读取倒计时失败')
+  }
+}
+
+async function loadFridgeCount() {
+  if (!store.state.selectedPlanId) return
+  try {
+    fridgeItemCount.value = (await store.listFridgeItems()).length
+  } catch {
+    fridgeItemCount.value = 0
   }
 }
 
@@ -6130,10 +7172,12 @@ onMounted(() => {
   cookingTimer = window.setInterval(() => {
     if (store.state.activeCooking || store.state.activeTimer) store.getCookingState().catch(() => {})
   }, 1000)
+  loadFridgeCount()
 })
 
 watch(() => store.state.selectedPlanId, () => {
   categoryId.value = 0
+  loadFridgeCount()
 })
 
 watch([() => store.state.selectedPlanId, categoryId, keyword], scheduleSearch, { immediate: true })
@@ -6172,6 +7216,11 @@ onBeforeUnmount(() => {
 
     <div class="home-content">
       <van-search v-model="keyword" shape="round" placeholder="搜索菜名或食材" />
+      <section class="feature-shortcuts" aria-label="厨房快捷功能">
+        <button type="button" @click="router.push('/fridge')"><van-icon name="balance-o" /><span>我的冰箱<small>{{ fridgeItemCount }} 样食材</small></span><van-icon name="arrow" /></button>
+        <button type="button" @click="router.push('/blind-box')"><van-icon name="gift-o" /><span>菜品盲盒<small>今天吃什么</small></span><van-icon name="arrow" /></button>
+        <button type="button" @click="router.push('/banquet')"><van-icon name="friends-o" /><span>聚餐配菜<small>一键生成菜单</small></span><van-icon name="arrow" /></button>
+      </section>
       <button v-if="standaloneTimer" class="standalone-timer-banner" type="button" @click="openTimerPopup">
         <span><van-icon name="clock-o" /> {{ activeTimer.label || '做菜倒计时' }}</span>
         <strong v-if="activeTimer.status === 'completed'">已完成</strong>
@@ -6274,7 +7323,7 @@ onBeforeUnmount(() => {
 }
 
 .home-header {
-  padding: 30px 20px 10px;
+  padding: 16px 20px 10px;
 }
 
 .home-header h1 {
@@ -6336,6 +7385,10 @@ onBeforeUnmount(() => {
 .home-content {
   padding-bottom: 86px;
 }
+
+.feature-shortcuts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 4px 20px 12px; }
+.feature-shortcuts button { display: grid; min-height: 68px; grid-template-columns: 18px minmax(0, 1fr); gap: 5px; align-items: center; padding: 9px; border: 1px solid var(--hairline-border); border-radius: 12px; background: var(--card-background); color: var(--brand-color); text-align: left; }
+.feature-shortcuts button > .van-icon:last-child { display: none; }.feature-shortcuts span { min-width: 0; color: var(--text-primary); font-size: 13px; }.feature-shortcuts small { display: block; margin-top: 3px; overflow: hidden; color: var(--text-secondary); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
 
 .cooking-banner {
   display: flex;
@@ -6880,7 +7933,7 @@ async function deletePlan(plan) {
 import { computed, onMounted, ref } from 'vue'
 import { showConfirmDialog, showDialog, showFailToast, showSuccessToast } from 'vant'
 import { useRoute, useRouter } from 'vue-router'
-import { imageUrl } from '../utils/bridge'
+import { copyText, imageUrl } from '../utils/bridge'
 import { useAppStore } from '../stores/app'
 
 const route = useRoute()
@@ -6893,6 +7946,8 @@ const qrVisible = ref(false)
 const qrLoading = ref(false)
 const qrResult = ref(null)
 const detail = ref(null)
+const fridgeItems = ref([])
+const addingMissing = ref(false)
 const difficultyLabels = ['简单', '较易', '普通', '较难', '困难']
 
 const recipe = computed(() => detail.value?.recipe || null)
@@ -6902,6 +7957,23 @@ const categoryName = computed(() => {
 })
 const difficultyLabel = computed(() => difficultyLabels[(recipe.value?.difficulty || 3) - 1] || '普通')
 const isCookingThisRecipe = computed(() => store.state.activeCooking?.session?.recipeId === recipe.value?.id)
+const ingredientAvailability = computed(() => (detail.value?.ingredients || []).map((ingredient) => ({
+  ...ingredient,
+  owned: fridgeItems.value.some((item) => ingredientMatches(ingredient.name, item.name))
+})))
+const missingIngredients = computed(() => ingredientAvailability.value.filter((item) => !item.owned))
+
+function normalizeIngredientName(value) {
+  const aliases = { 西红柿: '番茄', 蕃茄: '番茄', 小青菜: '青菜', 白菜: '青菜', 大葱: '葱', 生姜: '姜', 蒜头: '蒜' }
+  const name = String(value || '').trim().replace(/\s+/g, '').toLowerCase()
+  return aliases[name] || name
+}
+
+function ingredientMatches(left, right) {
+  const first = normalizeIngredientName(left)
+  const second = normalizeIngredientName(right)
+  return first === second || first.includes(second) || second.includes(first)
+}
 
 function formatTimer(seconds) {
   const totalSeconds = Number(seconds) || 0
@@ -6927,11 +7999,37 @@ async function load() {
       store.getCookingState()
     ])
     detail.value = recipeDetail
+    fridgeItems.value = await store.listFridgeItems(recipeDetail.recipe.planId)
   } catch (error) {
     showFailToast(error.message || '加载菜谱失败')
     router.replace('/')
   } finally {
     loading.value = false
+  }
+}
+
+async function copyMissingIngredients() {
+  const text = missingIngredients.value.map((item) => `${item.name}${item.amount ? ` ${item.amount}` : ''}`).join('\n')
+  if (!text) return showSuccessToast('冰箱食材已齐全')
+  try {
+    await copyText(`缺料采购清单\n${text}`)
+    showSuccessToast('缺料采购清单已复制')
+  } catch { showFailToast('无法访问剪贴板，请手动复制') }
+}
+
+async function addMissingToFridge() {
+  if (!recipe.value || !missingIngredients.value.length || addingMissing.value) return
+  addingMissing.value = true
+  try {
+    for (const ingredient of missingIngredients.value) {
+      await store.saveFridgeItem({ planId: recipe.value.planId, name: ingredient.name, amount: ingredient.amount || '', storageType: 'fridge' })
+    }
+    fridgeItems.value = await store.listFridgeItems(recipe.value.planId)
+    showSuccessToast('缺料已补入冰箱')
+  } catch (error) {
+    showFailToast(error.message || '补入冰箱失败')
+  } finally {
+    addingMissing.value = false
   }
 }
 
@@ -7038,11 +8136,14 @@ onMounted(load)
       <section v-if="detail.ingredients.length" class="detail-section">
         <h2>食材</h2>
         <div class="ingredient-note">
-          <div v-for="ingredient in detail.ingredients" :key="ingredient.id" class="ingredient-line">
+          <div v-for="ingredient in ingredientAvailability" :key="ingredient.id" class="ingredient-line" :class="{ owned: ingredient.owned }">
             <span>{{ ingredient.name }}</span>
             <i></i>
             <span>{{ ingredient.amount || '适量' }}</span>
+            <em v-if="ingredient.owned"><van-icon name="success" /> 已有</em>
+            <em v-else class="missing-tag">缺料</em>
           </div>
+          <div class="shopping-actions"><van-button size="small" plain type="primary" @click="copyMissingIngredients">复制缺料采购清单</van-button><van-button size="small" type="primary" :loading="addingMissing" :disabled="!missingIngredients.length" @click="addMissingToFridge">一键补入冰箱</van-button></div>
         </div>
       </section>
 
@@ -7189,6 +8290,8 @@ onMounted(load)
   color: var(--text-secondary);
 }
 
+.ingredient-line em { font-style: normal; color: var(--brand-color); font-size: 11px; white-space: nowrap; }.ingredient-line .missing-tag { padding: 2px 5px; border-radius: 8px; background: var(--wood-soft); color: #9a714c; }.shopping-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 10px 0 6px; }.shopping-actions :deep(.van-button) { height: 34px; padding: 0 5px; border-radius: 17px; font-size: 12px; }
+
 .step-card {
   display: grid;
   grid-template-columns: 38px minmax(0, 1fr);
@@ -7256,6 +8359,8 @@ onMounted(load)
   gap: 10px;
   margin-top: 10px;
 }
+
+.recipe-actions :deep(.van-button--plain) { background: #ffffff; }.recipe-actions :deep(.van-button--plain.van-button--primary) { border-color: var(--brand-color); color: var(--brand-color); }.recipe-actions :deep(.van-button--plain.van-button--danger) { border-color: var(--van-danger-color); color: var(--van-danger-color); }.recipe-actions :deep(.van-button__text) { display: block; color: inherit; text-align: center; }.recipe-actions :deep(.van-button--primary:not(.van-button--plain) .van-button__text) { color: #ffffff; }
 
 .recipe-actions :deep(.van-button) {
   min-height: 42px;

@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { showConfirmDialog, showDialog, showFailToast, showSuccessToast } from 'vant'
 import { useRoute, useRouter } from 'vue-router'
-import { imageUrl } from '../utils/bridge'
+import { copyText, imageUrl } from '../utils/bridge'
 import { useAppStore } from '../stores/app'
 
 const route = useRoute()
@@ -15,6 +15,8 @@ const qrVisible = ref(false)
 const qrLoading = ref(false)
 const qrResult = ref(null)
 const detail = ref(null)
+const fridgeItems = ref([])
+const addingMissing = ref(false)
 const difficultyLabels = ['简单', '较易', '普通', '较难', '困难']
 
 const recipe = computed(() => detail.value?.recipe || null)
@@ -24,6 +26,23 @@ const categoryName = computed(() => {
 })
 const difficultyLabel = computed(() => difficultyLabels[(recipe.value?.difficulty || 3) - 1] || '普通')
 const isCookingThisRecipe = computed(() => store.state.activeCooking?.session?.recipeId === recipe.value?.id)
+const ingredientAvailability = computed(() => (detail.value?.ingredients || []).map((ingredient) => ({
+  ...ingredient,
+  owned: fridgeItems.value.some((item) => ingredientMatches(ingredient.name, item.name))
+})))
+const missingIngredients = computed(() => ingredientAvailability.value.filter((item) => !item.owned))
+
+function normalizeIngredientName(value) {
+  const aliases = { 西红柿: '番茄', 蕃茄: '番茄', 小青菜: '青菜', 白菜: '青菜', 大葱: '葱', 生姜: '姜', 蒜头: '蒜' }
+  const name = String(value || '').trim().replace(/\s+/g, '').toLowerCase()
+  return aliases[name] || name
+}
+
+function ingredientMatches(left, right) {
+  const first = normalizeIngredientName(left)
+  const second = normalizeIngredientName(right)
+  return first === second || first.includes(second) || second.includes(first)
+}
 
 function formatTimer(seconds) {
   const totalSeconds = Number(seconds) || 0
@@ -49,11 +68,37 @@ async function load() {
       store.getCookingState()
     ])
     detail.value = recipeDetail
+    fridgeItems.value = await store.listFridgeItems(recipeDetail.recipe.planId)
   } catch (error) {
     showFailToast(error.message || '加载菜谱失败')
     router.replace('/')
   } finally {
     loading.value = false
+  }
+}
+
+async function copyMissingIngredients() {
+  const text = missingIngredients.value.map((item) => `${item.name}${item.amount ? ` ${item.amount}` : ''}`).join('\n')
+  if (!text) return showSuccessToast('冰箱食材已齐全')
+  try {
+    await copyText(`缺料采购清单\n${text}`)
+    showSuccessToast('缺料采购清单已复制')
+  } catch { showFailToast('无法访问剪贴板，请手动复制') }
+}
+
+async function addMissingToFridge() {
+  if (!recipe.value || !missingIngredients.value.length || addingMissing.value) return
+  addingMissing.value = true
+  try {
+    for (const ingredient of missingIngredients.value) {
+      await store.saveFridgeItem({ planId: recipe.value.planId, name: ingredient.name, amount: ingredient.amount || '', storageType: 'fridge' })
+    }
+    fridgeItems.value = await store.listFridgeItems(recipe.value.planId)
+    showSuccessToast('缺料已补入冰箱')
+  } catch (error) {
+    showFailToast(error.message || '补入冰箱失败')
+  } finally {
+    addingMissing.value = false
   }
 }
 
@@ -160,11 +205,14 @@ onMounted(load)
       <section v-if="detail.ingredients.length" class="detail-section">
         <h2>食材</h2>
         <div class="ingredient-note">
-          <div v-for="ingredient in detail.ingredients" :key="ingredient.id" class="ingredient-line">
+          <div v-for="ingredient in ingredientAvailability" :key="ingredient.id" class="ingredient-line" :class="{ owned: ingredient.owned }">
             <span>{{ ingredient.name }}</span>
             <i></i>
             <span>{{ ingredient.amount || '适量' }}</span>
+            <em v-if="ingredient.owned"><van-icon name="success" /> 已有</em>
+            <em v-else class="missing-tag">缺料</em>
           </div>
+          <div class="shopping-actions"><van-button size="small" plain type="primary" @click="copyMissingIngredients">复制缺料采购清单</van-button><van-button size="small" type="primary" :loading="addingMissing" :disabled="!missingIngredients.length" @click="addMissingToFridge">一键补入冰箱</van-button></div>
         </div>
       </section>
 
@@ -311,6 +359,8 @@ onMounted(load)
   color: var(--text-secondary);
 }
 
+.ingredient-line em { font-style: normal; color: var(--brand-color); font-size: 11px; white-space: nowrap; }.ingredient-line .missing-tag { padding: 2px 5px; border-radius: 8px; background: var(--wood-soft); color: #9a714c; }.shopping-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 10px 0 6px; }.shopping-actions :deep(.van-button) { height: 34px; padding: 0 5px; border-radius: 17px; font-size: 12px; }
+
 .step-card {
   display: grid;
   grid-template-columns: 38px minmax(0, 1fr);
@@ -378,6 +428,8 @@ onMounted(load)
   gap: 10px;
   margin-top: 10px;
 }
+
+.recipe-actions :deep(.van-button--plain) { background: #ffffff; }.recipe-actions :deep(.van-button--plain.van-button--primary) { border-color: var(--brand-color); color: var(--brand-color); }.recipe-actions :deep(.van-button--plain.van-button--danger) { border-color: var(--van-danger-color); color: var(--van-danger-color); }.recipe-actions :deep(.van-button__text) { display: block; color: inherit; text-align: center; }.recipe-actions :deep(.van-button--primary:not(.van-button--plain) .van-button__text) { color: #ffffff; }
 
 .recipe-actions :deep(.van-button) {
   min-height: 42px;

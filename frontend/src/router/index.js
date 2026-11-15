@@ -8,6 +8,9 @@ import CookingSessionPage from '../views/CookingSessionPage.vue'
 import DataSharePage from '../views/DataSharePage.vue'
 import ImportPreviewPage from '../views/ImportPreviewPage.vue'
 import GuidePage from '../views/GuidePage.vue'
+import FridgePage from '../views/FridgePage.vue'
+import BlindBoxPage from '../views/BlindBoxPage.vue'
+import BanquetPlannerPage from '../views/BanquetPlannerPage.vue'
 
 const router = createRouter({
   history: createWebHashHistory(),
@@ -21,7 +24,10 @@ const router = createRouter({
     { path: '/cooking', name: 'cooking', component: CookingSessionPage },
     { path: '/data-share', name: 'data-share', component: DataSharePage },
     { path: '/import-preview', name: 'import-preview', component: ImportPreviewPage },
-    { path: '/guide', name: 'guide', component: GuidePage }
+    { path: '/guide', name: 'guide', component: GuidePage },
+    { path: '/fridge', name: 'fridge', component: FridgePage },
+    { path: '/blind-box', name: 'blind-box', component: BlindBoxPage },
+    { path: '/banquet', name: 'banquet', component: BanquetPlannerPage }
   ]
 })
 

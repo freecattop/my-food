@@ -6,6 +6,7 @@ import android.webkit.WebView;
 
 import com.freecat.myrecipe.data.PlanRepository;
 import com.freecat.myrecipe.data.CookingRepository;
+import com.freecat.myrecipe.data.FridgeMenuRepository;
 import com.freecat.myrecipe.data.RecipeRepository;
 import com.freecat.myrecipe.timer.RecipeTimerManager;
 import com.freecat.myrecipe.transfer.RecipePackageExporter;
@@ -23,6 +24,7 @@ public class AndroidBridge {
     private final WebView webView;
     private final PlanRepository repository;
     private final RecipeRepository recipeRepository;
+    private final FridgeMenuRepository fridgeMenuRepository;
     private final CookingRepository cookingRepository;
     private final RecipeTimerManager timerManager;
     private final ImagePicker imagePicker;
@@ -40,6 +42,7 @@ public class AndroidBridge {
         this.webView = webView;
         this.repository = repository;
         this.recipeRepository = recipeRepository;
+        this.fridgeMenuRepository = new FridgeMenuRepository(webView.getContext());
         this.cookingRepository = cookingRepository;
         this.timerManager = timerManager;
         this.imagePicker = imagePicker;
@@ -223,6 +226,73 @@ public class AndroidBridge {
                         requiredLong(requestJson, "planId"),
                         optionalLong(requestJson, "categoryId"),
                         optionalString(requestJson, "keyword"));
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void listFridgeItems(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                return fridgeMenuRepository.listFridgeItems(requiredLong(requestJson, "planId"));
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void saveFridgeItem(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                FridgeMenuRepository.SaveFridgeItemRequest request = parseRequest(
+                        requestJson, FridgeMenuRepository.SaveFridgeItemRequest.class, "库存食材数据无效");
+                return fridgeMenuRepository.saveFridgeItem(request);
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void deleteFridgeItem(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                fridgeMenuRepository.deleteFridgeItem(requiredLong(requestJson, "id"));
+                return true;
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void getFridgeRecommendations(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                return fridgeMenuRepository.getFridgeRecommendations(requiredLong(requestJson, "planId"));
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void drawBlindBox(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                BlindBoxRequest request = parseRequest(requestJson, BlindBoxRequest.class, "盲盒条件无效");
+                return fridgeMenuRepository.drawBlindBox(request.planId, request.maxCookTimeMinutes,
+                        request.preferFridge, request.excludeRecipeId);
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void generateBanquetMenu(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                BanquetRequest request = parseRequest(requestJson, BanquetRequest.class, "聚餐条件无效");
+                return fridgeMenuRepository.generateBanquetMenu(request.planId, request.guestCount,
+                        request.tasteTags, request.preferFridge);
             }
         });
     }
@@ -608,6 +678,20 @@ public class AndroidBridge {
     public static class CookingProgressRequest {
         public java.util.List<Long> checkedIngredientIds;
         public java.util.List<Long> completedStepIds;
+    }
+
+    public static class BlindBoxRequest {
+        public long planId;
+        public int maxCookTimeMinutes;
+        public boolean preferFridge;
+        public long excludeRecipeId;
+    }
+
+    public static class BanquetRequest {
+        public long planId;
+        public int guestCount;
+        public java.util.List<String> tasteTags;
+        public boolean preferFridge;
     }
 
     public static class ImportRequest {

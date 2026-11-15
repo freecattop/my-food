@@ -14,6 +14,7 @@ const searching = ref(false)
 const timerPopupVisible = ref(false)
 const timerBusy = ref(false)
 const customMinutes = ref('')
+const fridgeItemCount = ref(0)
 let searchTimer = null
 let searchSequence = 0
 
@@ -89,6 +90,15 @@ async function openTimerPopup() {
     timerPopupVisible.value = true
   } catch (error) {
     showFailToast(error.message || '读取倒计时失败')
+  }
+}
+
+async function loadFridgeCount() {
+  if (!store.state.selectedPlanId) return
+  try {
+    fridgeItemCount.value = (await store.listFridgeItems()).length
+  } catch {
+    fridgeItemCount.value = 0
   }
 }
 
@@ -178,10 +188,12 @@ onMounted(() => {
   cookingTimer = window.setInterval(() => {
     if (store.state.activeCooking || store.state.activeTimer) store.getCookingState().catch(() => {})
   }, 1000)
+  loadFridgeCount()
 })
 
 watch(() => store.state.selectedPlanId, () => {
   categoryId.value = 0
+  loadFridgeCount()
 })
 
 watch([() => store.state.selectedPlanId, categoryId, keyword], scheduleSearch, { immediate: true })
@@ -220,6 +232,11 @@ onBeforeUnmount(() => {
 
     <div class="home-content">
       <van-search v-model="keyword" shape="round" placeholder="搜索菜名或食材" />
+      <section class="feature-shortcuts" aria-label="厨房快捷功能">
+        <button type="button" @click="router.push('/fridge')"><van-icon name="balance-o" /><span>我的冰箱<small>{{ fridgeItemCount }} 样食材</small></span><van-icon name="arrow" /></button>
+        <button type="button" @click="router.push('/blind-box')"><van-icon name="gift-o" /><span>菜品盲盒<small>今天吃什么</small></span><van-icon name="arrow" /></button>
+        <button type="button" @click="router.push('/banquet')"><van-icon name="friends-o" /><span>聚餐配菜<small>一键生成菜单</small></span><van-icon name="arrow" /></button>
+      </section>
       <button v-if="standaloneTimer" class="standalone-timer-banner" type="button" @click="openTimerPopup">
         <span><van-icon name="clock-o" /> {{ activeTimer.label || '做菜倒计时' }}</span>
         <strong v-if="activeTimer.status === 'completed'">已完成</strong>
@@ -322,7 +339,7 @@ onBeforeUnmount(() => {
 }
 
 .home-header {
-  padding: 30px 20px 10px;
+  padding: 16px 20px 10px;
 }
 
 .home-header h1 {
@@ -384,6 +401,10 @@ onBeforeUnmount(() => {
 .home-content {
   padding-bottom: 86px;
 }
+
+.feature-shortcuts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 4px 20px 12px; }
+.feature-shortcuts button { display: grid; min-height: 68px; grid-template-columns: 18px minmax(0, 1fr); gap: 5px; align-items: center; padding: 9px; border: 1px solid var(--hairline-border); border-radius: 12px; background: var(--card-background); color: var(--brand-color); text-align: left; }
+.feature-shortcuts button > .van-icon:last-child { display: none; }.feature-shortcuts span { min-width: 0; color: var(--text-primary); font-size: 13px; }.feature-shortcuts small { display: block; margin-top: 3px; overflow: hidden; color: var(--text-secondary); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
 
 .cooking-banner {
   display: flex;
