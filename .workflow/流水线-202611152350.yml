@@ -1,6 +1,6 @@
 version: "1.0"
 name: build-debug-apk
-displayName: 自动发布蒲公英APK（蓝味食笺）
+displayName: 蒲公英测试APK（蓝味食笺）
 
 triggers:
   trigger: manual
@@ -23,14 +23,34 @@ stages:
           - apt-get update && apt-get install -y openjdk-17-jdk wget unzip curl
           - export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
           - export ANDROID_HOME=/opt/android-sdk
-          - mkdir -p $ANDROID_HOME/cmdline-tools
-          - wget -q https://dl.google.com/android/repository/commandlinetools-linux-9477386_latest.zip -O /tmp/tools.zip
-          - unzip -q /tmp/tools.zip -d $ANDROID_HOME/cmdline-tools && mv $ANDROID_HOME/cmdline-tools/cmdline-tools $ANDROID_HOME/cmdline-tools/latest
-          - yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platform-tools" "platforms;android-34" "platforms;android-35" "build-tools;34.0.0" "build-tools;35.0.0"
-          - wget -q https://mirrors.cloud.tencent.com/gradle/gradle-8.7-bin.zip -O /tmp/gradle.zip
-          - unzip -q /tmp/gradle.zip -d /opt/
+          - |
+            if [ ! -d "$ANDROID_HOME/platforms/android-34" ]; then
+              mkdir -p $ANDROID_HOME/cmdline-tools
+              wget -q https://dl.google.com/android/repository/commandlinetools-linux-9477386_latest.zip -O /tmp/tools.zip
+              unzip -q /tmp/tools.zip -d $ANDROID_HOME/cmdline-tools
+              rm -rf $ANDROID_HOME/cmdline-tools/latest
+              mv $ANDROID_HOME/cmdline-tools/cmdline-tools $ANDROID_HOME/cmdline-tools/latest
+              yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platform-tools" "platforms;android-34" "platforms;android-35" "build-tools;34.0.0" "build-tools;35.0.0"
+            fi
+          - |
+            if [ ! -d "/opt/gradle-8.7" ]; then
+              wget -q https://mirrors.cloud.tencent.com/gradle/gradle-8.7-bin.zip -O /tmp/gradle.zip
+              unzip -q /tmp/gradle.zip -d /opt/
+            fi
           - export PATH=$PATH:/opt/gradle-8.7/bin
-          - cd android && gradle --no-daemon assembleDebug
+          - |
+            mkdir -p ~/.gradle
+            cat << 'EOF' > ~/.gradle/init.gradle
+            allprojects {
+              repositories {
+                maven { url 'https://maven.aliyun.com/repository/google' }
+                maven { url 'https://maven.aliyun.com/repository/public' }
+                maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
+              }
+            }
+            EOF
+          - export GRADLE_OPTS="-Xmx1536m -XX:MaxMetaspaceSize=512m -Dorg.gradle.daemon=false -Dorg.gradle.workers.max=2"
+          - cd android && gradle --no-daemon --stacktrace assembleDebug
           - |
             APK_FILE="app/build/outputs/apk/debug/app-debug.apk"
             if [ ! -f "$APK_FILE" ]; then
@@ -64,6 +84,9 @@ stages:
               - ./android/app/build/outputs/apk/debug/app-debug.apk
         caches:
           - "~/.gradle/caches"
+          - "~/.gradle/wrapper"
+          - "/opt/android-sdk"
+          - "/opt/gradle-8.7"
         strategy:
           retry: "0"
           resource:
