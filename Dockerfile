@@ -7,8 +7,8 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PATH=$PATH:/opt/gradle-8.7/bin:/opt/android-sdk/cmdline-tools/latest/bin:/opt/android-sdk/platform-tools:/usr/lib/jvm/java-17-openjdk-amd64/bin
 
 # 1. 换国内阿里云 Ubuntu 镜像源，安装基础工具与 OpenJDK 17
-RUN sed -i 's@http://.*archive.ubuntu.com@https://mirrors.aliyun.com@g' /etc/apt/sources.list && \
-    sed -i 's@http://.*security.ubuntu.com@https://mirrors.aliyun.com@g' /etc/apt/sources.list && \
+RUN sed -i 's@http://.*archive.ubuntu.com@http://mirrors.aliyun.com@g' /etc/apt/sources.list && \
+    sed -i 's@http://.*security.ubuntu.com@http://mirrors.aliyun.com@g' /etc/apt/sources.list && \
     apt-get update -qq && \
     apt-get install -y -qq --no-install-recommends \
         openjdk-17-jdk-headless \
