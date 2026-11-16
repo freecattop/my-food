@@ -1,0 +1,21 @@
+version: "1.0"
+name: build-custom-image
+displayName: 构建并推送Android专属打包镜像
+triggers:
+  trigger: manual
+stages:
+- name: 构建并推送镜像
+  displayName: 构建并推送镜像到阿里云ACR
+  strategy: naturally
+  trigger: auto
+  steps:
+  - step: build@docker
+    name: build_docker
+    displayName: 构建Docker镜像并推送到阿里云
+    repository: crpi-8vf5ndyxuajeyvs8.cn-shanghai.personal.cr.aliyuncs.com/myrecipe-build/android-node-builder
+    certificate: ALIYUN_ACR_CREDENTIAL
+    tag: latest
+    dockerfile: ./Dockerfile
+    isCache: true
+strategy:
+  blocking: true
