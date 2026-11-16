@@ -1,110 +1,116 @@
 version: "1.0"
 name: build-debug-apk
 displayName: 蒲公英自动部署APK蓝味食笺
-
+stages:
+- name: 编译前端、打包APK并发布蒲公英
+  displayName: 编译前端、打包APK并发布蒲公英
+  strategy: naturally
+  trigger: auto
+  steps:
+  - step: build@nodejs
+    name: build-all
+    displayName: 1. 编译前端、构建APK并自动上传蒲公英
+    nodeVersion: 20.10.0
+    commands:
+    - set -e
+    - npm config set registry https://registry.npmmirror.com
+    - npm --prefix frontend install
+    - npm run build:web
+    - mkdir -p /usr/share/man/man1
+    - apt-get update && apt-get install -y openjdk-17-jdk wget unzip curl
+    - export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+    - export ANDROID_HOME=/opt/android-sdk
+    - "if [ ! -d \"$ANDROID_HOME/platforms/android-34\" ] || [ ! -x \"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager\"\
+      \ ]; then"
+    - '  mkdir -p "$ANDROID_HOME/cmdline-tools/latest"'
+    - '  wget -nv https://dl.google.com/android/repository/commandlinetools-linux-9477386_latest.zip
+      -O /tmp/tools.zip'
+    - '  unzip -oq /tmp/tools.zip -d "$ANDROID_HOME/cmdline-tools"'
+    - '  cp -rf "$ANDROID_HOME/cmdline-tools/cmdline-tools/"* "$ANDROID_HOME/cmdline-tools/latest/"'
+    - '  chmod +x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"'
+    - '  yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools"
+      "platforms;android-34" "platforms;android-35" "build-tools;34.0.0" "build-tools;35.0.0"'
+    - fi
+    - ""
+    - "if [ ! -x \"/opt/gradle-8.7/bin/gradle\" ]; then"
+    - '  mkdir -p /opt/gradle-8.7'
+    - '  wget -nv https://mirrors.cloud.tencent.com/gradle/gradle-8.7-bin.zip -O /tmp/gradle.zip
+      || wget -nv https://services.gradle.org/distributions/gradle-8.7-bin.zip -O
+      /tmp/gradle.zip'
+    - '  unzip -oq /tmp/gradle.zip -d /opt/'
+    - '  chmod +x /opt/gradle-8.7/bin/gradle'
+    - fi
+    - ""
+    - export PATH=$PATH:/opt/gradle-8.7/bin
+    - mkdir -p ~/.gradle
+    - cat << 'EOF' > ~/.gradle/init.gradle
+    - "settingsEvaluated { settings ->"
+    - "  settings.pluginManagement {"
+    - "    repositories {"
+    - "      maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }"
+    - "      maven { url 'https://maven.aliyun.com/repository/public' }"
+    - "      maven { url 'https://maven.aliyun.com/repository/google' }"
+    - "    }"
+    - "  }"
+    - "  settings.dependencyResolutionManagement {"
+    - "    repositories {"
+    - "      maven { url 'https://maven.aliyun.com/repository/google' }"
+    - "      maven { url 'https://maven.aliyun.com/repository/public' }"
+    - "    }"
+    - "  }"
+    - "}"
+    - EOF
+    - ""
+    - export GRADLE_OPTS="-Xmx1536m -XX:MaxMetaspaceSize=512m -Dorg.gradle.daemon=false
+      -Dorg.gradle.workers.max=2"
+    - cd android && gradle --no-daemon --stacktrace assembleDebug
+    - APK_FILE="app/build/outputs/apk/debug/app-debug.apk"
+    - "if [ ! -f \"$APK_FILE\" ]; then"
+    - "  echo \"❌ 未找到生成的 APK 文件: $APK_FILE\""
+    - '  exit 1'
+    - fi
+    - "if [ -z \"$PGYER_API_KEY\" ]; then"
+    - '  echo "❌ 未检测到 PGYER_API_KEY 环境变量，请先在 Gitee 流水线环境变量中配置"'
+    - '  exit 1'
+    - fi
+    - echo "🚀 正在上传 APK 至蒲公英..."
+    - "RESPONSE=$(curl -s -F \"file=@${APK_FILE}\" \\"
+    - "  -F \"_api_key=${PGYER_API_KEY}\" \\"
+    - '  -F "buildUpdateDescription=《蓝味食笺》Gitee Go 自动构建测试包" \'
+    - '  https://www.pgyer.com/apiv2/app/upload)'
+    - "SHORTCUT=$(echo \"$RESPONSE\" | grep -o '\"buildShortcutUrl\":\"[^\"]*\"' |\
+      \ cut -d'\"' -f4)"
+    - "BUILD_KEY=$(echo \"$RESPONSE\" | grep -o '\"buildKey\":\"[^\"]*\"' | cut -d'\"\
+      ' -f4)"
+    - "if [ -n \"$SHORTCUT\" ]; then"
+    - '  echo "===================================================="'
+    - '  echo "✅ 蒲公英发布成功！手机浏览器访问以下地址即可安装："'
+    - "  echo \"👉 应用固定短链接: https://www.pgyer.com/${SHORTCUT}\""
+    - "  echo \"👉 本次版本直链:   https://www.pgyer.com/${BUILD_KEY}\""
+    - '  echo "===================================================="'
+    - else
+    - "  echo \"❌ 蒲公英上传失败，接口返回: $RESPONSE\""
+    - '  exit 1'
+    - fi
+    artifacts:
+    - name: BLUE_FLAVOR_APK
+      path:
+      - ./android/app/build/outputs/apk/debug/app-debug.apk
+      type: .tar.gz
+    caches:
+    - "~/.gradle/caches"
+    - "~/.gradle/wrapper"
+    - /opt/android-sdk
+    - /opt/gradle-8.7
+    strategy:
+      retry: "0"
+      resource:
+        cpu: "2"
+        memory: "4"
 triggers:
   trigger: manual
-
-stages:
-  - name: build_stage
-    displayName: 编译前端、打包APK并发布蒲公英
-    strategy: naturally
-    trigger: auto
-    steps:
-      - step: build@nodejs
-        name: build-all
-        displayName: 1. 编译前端、构建APK并自动上传蒲公英
-        nodeVersion: "20.10.0"
-        commands:
-          - set -e
-          - npm config set registry https://registry.npmmirror.com
-          - npm --prefix frontend install
-          - npm run build:web
-          - mkdir -p /usr/share/man/man1
-          - apt-get update && apt-get install -y openjdk-17-jdk wget unzip curl
-          - export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
-          - export ANDROID_HOME=/opt/android-sdk
-          - |
-            if [ ! -d "$ANDROID_HOME/platforms/android-34" ] || [ ! -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
-              mkdir -p "$ANDROID_HOME/cmdline-tools/latest"
-              wget -nv https://dl.google.com/android/repository/commandlinetools-linux-9477386_latest.zip -O /tmp/tools.zip
-              unzip -oq /tmp/tools.zip -d "$ANDROID_HOME/cmdline-tools"
-              cp -rf "$ANDROID_HOME/cmdline-tools/cmdline-tools/"* "$ANDROID_HOME/cmdline-tools/latest/"
-              chmod +x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-              yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-34" "platforms;android-35" "build-tools;34.0.0" "build-tools;35.0.0"
-            fi
-          - |
-            if [ ! -x "/opt/gradle-8.7/bin/gradle" ]; then
-              mkdir -p /opt/gradle-8.7
-              wget -nv https://mirrors.cloud.tencent.com/gradle/gradle-8.7-bin.zip -O /tmp/gradle.zip || wget -nv https://services.gradle.org/distributions/gradle-8.7-bin.zip -O /tmp/gradle.zip
-              unzip -oq /tmp/gradle.zip -d /opt/
-              chmod +x /opt/gradle-8.7/bin/gradle
-            fi
-          - export PATH=$PATH:/opt/gradle-8.7/bin
-          - |
-            mkdir -p ~/.gradle
-            cat << 'EOF' > ~/.gradle/init.gradle
-            settingsEvaluated { settings ->
-              settings.pluginManagement {
-                repositories {
-                  maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
-                  maven { url 'https://maven.aliyun.com/repository/public' }
-                  maven { url 'https://maven.aliyun.com/repository/google' }
-                }
-              }
-              settings.dependencyResolutionManagement {
-                repositories {
-                  maven { url 'https://maven.aliyun.com/repository/google' }
-                  maven { url 'https://maven.aliyun.com/repository/public' }
-                }
-              }
-            }
-            EOF
-          - export GRADLE_OPTS="-Xmx1536m -XX:MaxMetaspaceSize=512m -Dorg.gradle.daemon=false -Dorg.gradle.workers.max=2"
-          - cd android && gradle --no-daemon --stacktrace assembleDebug
-          - |
-            APK_FILE="app/build/outputs/apk/debug/app-debug.apk"
-            if [ ! -f "$APK_FILE" ]; then
-              echo "❌ 未找到生成的 APK 文件: $APK_FILE"
-              exit 1
-            fi
-            if [ -z "$PGYER_API_KEY" ]; then
-              echo "❌ 未检测到 PGYER_API_KEY 环境变量，请先在 Gitee 流水线环境变量中配置"
-              exit 1
-            fi
-            echo "🚀 正在上传 APK 至蒲公英..."
-            RESPONSE=$(curl -s -F "file=@${APK_FILE}" \
-              -F "_api_key=${PGYER_API_KEY}" \
-              -F "buildUpdateDescription=《蓝味食笺》Gitee Go 自动构建测试包" \
-              https://www.pgyer.com/apiv2/app/upload)
-            SHORTCUT=$(echo "$RESPONSE" | grep -o '"buildShortcutUrl":"[^"]*"' | cut -d'"' -f4)
-            BUILD_KEY=$(echo "$RESPONSE" | grep -o '"buildKey":"[^"]*"' | cut -d'"' -f4)
-            if [ -n "$SHORTCUT" ]; then
-              echo "===================================================="
-              echo "✅ 蒲公英发布成功！手机浏览器访问以下地址即可安装："
-              echo "👉 应用固定短链接: https://www.pgyer.com/${SHORTCUT}"
-              echo "👉 本次版本直链:   https://www.pgyer.com/${BUILD_KEY}"
-              echo "===================================================="
-            else
-              echo "❌ 蒲公英上传失败，接口返回: $RESPONSE"
-              exit 1
-            fi
-        artifacts:
-          - name: BLUE_FLAVOR_APK
-            path:
-              - ./android/app/build/outputs/apk/debug/app-debug.apk
-        caches:
-          - "~/.gradle/caches"
-          - "~/.gradle/wrapper"
-          - "/opt/android-sdk"
-          - "/opt/gradle-8.7"
-        strategy:
-          retry: "0"
-          resource:
-            cpu: "2"
-            memory: "4"
-
 notify: []
-
 strategy:
   blocking: true
+ref_variable:
+- PGYER_API_KEY
