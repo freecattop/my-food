@@ -1,4 +1,4 @@
-FROM ubuntu:22.04
+FROM docker.m.daocloud.io/library/ubuntu:22.04
 
 # 避免交互式安装弹窗
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -8,6 +8,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 
 # 1. 换国内阿里云 Ubuntu 镜像源，安装基础工具与 OpenJDK 17
 RUN sed -i 's@http://.*archive.ubuntu.com@https://mirrors.aliyun.com@g' /etc/apt/sources.list && \
+    sed -i 's@http://.*security.ubuntu.com@https://mirrors.aliyun.com@g' /etc/apt/sources.list && \
     apt-get update -qq && \
     apt-get install -y -qq --no-install-recommends \
         openjdk-17-jdk-headless \
