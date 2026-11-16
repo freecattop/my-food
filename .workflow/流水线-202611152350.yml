@@ -1,6 +1,6 @@
 version: "1.0"
 name: build-debug-apk
-displayName: 蒲公英测试APK（蓝味食笺）
+displayName: 蒲公英自动部署APK蓝味食笺
 
 triggers:
   trigger: manual
@@ -16,6 +16,7 @@ stages:
         displayName: 1. 编译前端、构建APK并自动上传蒲公英
         nodeVersion: "20.10.0"
         commands:
+          - set -e
           - npm config set registry https://registry.npmmirror.com
           - npm --prefix frontend install
           - npm run build:web
@@ -24,20 +25,23 @@ stages:
           - export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
           - export ANDROID_HOME=/opt/android-sdk
           - |
-            if [ ! -d "$ANDROID_HOME/platforms/android-34" ]; then
-              mkdir -p $ANDROID_HOME/cmdline-tools
-              wget -q https://dl.google.com/android/repository/commandlinetools-linux-9477386_latest.zip -O /tmp/tools.zip
-              unzip -q /tmp/tools.zip -d $ANDROID_HOME/cmdline-tools
-              rm -rf $ANDROID_HOME/cmdline-tools/latest
-              mv $ANDROID_HOME/cmdline-tools/cmdline-tools $ANDROID_HOME/cmdline-tools/latest
-              yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platform-tools" "platforms;android-34" "platforms;android-35" "build-tools;34.0.0" "build-tools;35.0.0"
+            if [ ! -d "$ANDROID_HOME/platforms/android-34" ] || [ ! -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+              rm -rf "$ANDROID_HOME"
+              mkdir -p "$ANDROID_HOME/cmdline-tools"
+              wget -nv https://dl.google.com/android/repository/commandlinetools-linux-9477386_latest.zip -O /tmp/tools.zip
+              unzip -q /tmp/tools.zip -d "$ANDROID_HOME/cmdline-tools"
+              mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+              yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-34" "platforms;android-35" "build-tools;34.0.0" "build-tools;35.0.0"
             fi
           - |
-            if [ ! -d "/opt/gradle-8.7" ]; then
-              wget -q https://mirrors.cloud.tencent.com/gradle/gradle-8.7-bin.zip -O /tmp/gradle.zip
+            if [ ! -x "/opt/gradle-8.7/bin/gradle" ]; then
+              rm -rf /opt/gradle-8.7 /tmp/gradle.zip
+              wget -nv https://mirrors.cloud.tencent.com/gradle/gradle-8.7-bin.zip -O /tmp/gradle.zip || wget -nv https://services.gradle.org/distributions/gradle-8.7-bin.zip -O /tmp/gradle.zip
               unzip -q /tmp/gradle.zip -d /opt/
+              chmod +x /opt/gradle-8.7/bin/gradle
             fi
           - export PATH=$PATH:/opt/gradle-8.7/bin
+          - gradle -v
           - |
             mkdir -p ~/.gradle
             cat << 'EOF' > ~/.gradle/init.gradle
