@@ -13,7 +13,7 @@ stages:
     name: build_docker
     displayName: 构建Docker镜像并推送到阿里云
     repository: crpi-8vf5ndyxuajeyvs8.cn-shanghai.personal.cr.aliyuncs.com/myrecipe-build/android-node-builder
-    certificate: ALIYUN_ACR_CREDENTIAL
+    certificate: 708265c0-c394-013f-f12a-4a21556297e3
     tag: latest
     dockerfile: ./Dockerfile
     isCache: true
