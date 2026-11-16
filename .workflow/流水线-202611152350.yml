@@ -26,18 +26,18 @@ stages:
           - export ANDROID_HOME=/opt/android-sdk
           - |
             if [ ! -d "$ANDROID_HOME/platforms/android-34" ] || [ ! -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
-              rm -rf "$ANDROID_HOME"
-              mkdir -p "$ANDROID_HOME/cmdline-tools"
+              mkdir -p "$ANDROID_HOME/cmdline-tools/latest"
               wget -nv https://dl.google.com/android/repository/commandlinetools-linux-9477386_latest.zip -O /tmp/tools.zip
-              unzip -q /tmp/tools.zip -d "$ANDROID_HOME/cmdline-tools"
-              mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+              unzip -oq /tmp/tools.zip -d "$ANDROID_HOME/cmdline-tools"
+              cp -rf "$ANDROID_HOME/cmdline-tools/cmdline-tools/"* "$ANDROID_HOME/cmdline-tools/latest/"
+              chmod +x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
               yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-34" "platforms;android-35" "build-tools;34.0.0" "build-tools;35.0.0"
             fi
           - |
             if [ ! -x "/opt/gradle-8.7/bin/gradle" ]; then
-              rm -rf /opt/gradle-8.7 /tmp/gradle.zip
+              mkdir -p /opt/gradle-8.7
               wget -nv https://mirrors.cloud.tencent.com/gradle/gradle-8.7-bin.zip -O /tmp/gradle.zip || wget -nv https://services.gradle.org/distributions/gradle-8.7-bin.zip -O /tmp/gradle.zip
-              unzip -q /tmp/gradle.zip -d /opt/
+              unzip -oq /tmp/gradle.zip -d /opt/
               chmod +x /opt/gradle-8.7/bin/gradle
             fi
           - export PATH=$PATH:/opt/gradle-8.7/bin
