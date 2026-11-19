@@ -21,6 +21,9 @@ public interface FridgeItemDao {
     @Query("DELETE FROM fridge_items WHERE id = :id")
     void deleteById(long id);
 
+    @Query("DELETE FROM fridge_items WHERE id IN (:ids)")
+    void deleteByIds(List<Long> ids);
+
     @Query("SELECT * FROM fridge_items WHERE planId = :planId ORDER BY storageType ASC, updatedAt DESC, id DESC")
     List<FridgeItem> listByPlan(long planId);
 

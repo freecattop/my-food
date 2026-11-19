@@ -90,6 +90,13 @@ public class FridgeMenuRepository {
         database.fridgeItemDao().deleteById(id);
     }
 
+    public void deleteFridgeItems(List<Long> ids) {
+        if (ids == null || ids.isEmpty()) {
+            throw new IllegalArgumentException("请选择要删除的食材");
+        }
+        database.fridgeItemDao().deleteByIds(ids);
+    }
+
     public List<FridgeRecommendation> getFridgeRecommendations(long planId) {
         requiredPlan(planId);
         return buildRecommendations(planId);

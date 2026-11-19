@@ -70,6 +70,7 @@ export function useAppStore() {
     listFridgeItems: (planId = state.selectedPlanId) => callNative('listFridgeItems', { planId }),
     saveFridgeItem: (item) => callNative('saveFridgeItem', item),
     deleteFridgeItem: (id) => callNative('deleteFridgeItem', { id }),
+    deleteFridgeItems: (ids) => callNative('deleteFridgeItems', { ids }),
     getFridgeRecommendations: (planId = state.selectedPlanId) => callNative('getFridgeRecommendations', { planId }),
     drawBlindBox: (payload) => callNative('drawBlindBox', { planId: state.selectedPlanId, ...payload }),
     generateBanquetMenu: (payload) => callNative('generateBanquetMenu', { planId: state.selectedPlanId, ...payload }),

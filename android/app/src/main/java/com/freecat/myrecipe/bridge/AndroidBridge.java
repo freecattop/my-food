@@ -264,6 +264,19 @@ public class AndroidBridge {
     }
 
     @JavascriptInterface
+    public void deleteFridgeItems(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                DeleteFridgeItemsRequest request = parseRequest(
+                        requestJson, DeleteFridgeItemsRequest.class, "批量删除数据无效");
+                fridgeMenuRepository.deleteFridgeItems(request.ids);
+                return true;
+            }
+        });
+    }
+
+    @JavascriptInterface
     public void getFridgeRecommendations(final String requestJson, String callbackId) {
         execute(callbackId, new BridgeWork() {
             @Override
@@ -734,6 +747,10 @@ public class AndroidBridge {
         public int guestCount;
         public java.util.List<String> tasteTags;
         public boolean preferFridge;
+    }
+
+    public static class DeleteFridgeItemsRequest {
+        public java.util.List<Long> ids;
     }
 
     public static class ImportRequest {

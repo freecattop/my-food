@@ -647,6 +647,12 @@ function callMock(method, payload) {
     mockState.fridgeItems.splice(index, 1)
     return true
   }
+  if (method === 'deleteFridgeItems') {
+    if (!Array.isArray(payload.ids) || !payload.ids.length) throw new Error('请选择要删除的食材')
+    const ids = new Set(payload.ids.map(Number))
+    mockState.fridgeItems = mockState.fridgeItems.filter((item) => !ids.has(item.id))
+    return true
+  }
   if (method === 'getFridgeRecommendations') return clone(mockFridgeRecommendations(payload.planId))
   if (method === 'drawBlindBox') return mockBlindBox(payload)
   if (method === 'generateBanquetMenu') return mockBanquetMenu(payload)
