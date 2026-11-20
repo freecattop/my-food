@@ -19,11 +19,13 @@ stages:
     - npm run build:web
     - ""
     - echo "==== 2. 配置 JDK 17 (Headless 极速安装) ===="
-    - mkdir -p /usr/share/man/man1
-    - sed -i 's@http://.*archive.ubuntu.com@https://mirrors.aliyun.com@g' /etc/apt/sources.list
-      || true
-    - apt-get update -qq && apt-get install -y -qq --no-install-recommends openjdk-17-jdk-headless
-      wget unzip curl
+    - export DEBIAN_FRONTEND=noninteractive
+    - mkdir -p /usr/share/man/man1 /etc/apt/apt.conf.d
+    - echo 'Acquire::http::Timeout "10";' > /etc/apt/apt.conf.d/99timeout
+    - echo 'Acquire::https::Timeout "10";' >> /etc/apt/apt.conf.d/99timeout
+    - sed -i 's@[a-zA-Z0-9.-]*ubuntu.com@mirrors.aliyun.com@g' /etc/apt/sources.list || true
+    - sed -i 's@https://@http://@g' /etc/apt/sources.list || true
+    - apt-get update -qq && apt-get install -y -qq --no-install-recommends openjdk-17-jdk-headless wget unzip curl
     - export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
     - ""
     - echo "==== 3. 准备 Android SDK (精准安装 SDK 35，剔除冗余 34) ===="
