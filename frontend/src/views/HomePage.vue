@@ -34,10 +34,37 @@ const activeCooking = computed(() => store.state.activeCooking)
 const activeTimer = computed(() => store.state.activeTimer)
 const standaloneTimer = computed(() => activeTimer.value && Number(activeTimer.value.recipeId) === 0)
 const hasRunningTimer = computed(() => activeTimer.value && activeTimer.value.status !== 'completed')
+const license = computed(() => store.state.license)
+const licenseText = computed(() => {
+  if (license.value?.clockTampered) return '时间异常 · 仅查看/导出'
+  if (license.value?.permanent) return '永久正式版 · 已激活'
+  if (license.value?.activated) return '已激活'
+  if (license.value?.status === 'trial') {
+    const minutes = Number(license.value.remainingMinutes || 0)
+    return minutes < 1440 ? `试用版 · 剩余 ${minutes} 分钟` : `试用版 · 剩余 ${license.value.remainingDays} 天`
+  }
+  return '已到期 · 仅查看/导出'
+})
 const orderedCategories = computed(() => [
   ...store.state.categories.filter((category) => !category.system),
   ...store.state.categories.filter((category) => category.system)
 ])
+
+async function guardWriteAccess() {
+  if (!store.state.license?.readOnly && !store.state.license?.clockTampered) return true
+  try {
+    await showConfirmDialog({
+      title: '当前为只读模式',
+      message: '试用期已结束，当前为只读模式（仍可正常查看与导出备份）。是否前往输入激活码解锁全部功能？',
+      confirmButtonText: '去输入激活码',
+      cancelButtonText: '暂不'
+    })
+    router.push('/license')
+  } catch {
+    // 用户取消前往授权页。
+  }
+  return false
+}
 
 function categoryName(categoryIdValue) {
   return store.state.categories.find((category) => category.id === categoryIdValue)?.name || '未分类'
@@ -69,12 +96,14 @@ async function runSearch() {
   }
 }
 
-function openRecipeEditor() {
+async function openRecipeEditor() {
+  if (!await guardWriteAccess()) return
   const query = categoryId.value > 0 ? { categoryId: String(categoryId.value) } : undefined
   router.push({ path: '/recipe/new', query })
 }
 
-function openSmartPasteRecipeEditor() {
+async function openSmartPasteRecipeEditor() {
+  if (!await guardWriteAccess()) return
   const query = { smartPaste: '1' }
   if (categoryId.value > 0) query.categoryId = String(categoryId.value)
   router.push({ path: '/recipe/new', query })
@@ -126,6 +155,7 @@ async function requestTimerPermissionsIfNeeded() {
 
 async function startStandaloneTimer(durationSeconds, label) {
   if (timerBusy.value) return
+  if (!await guardWriteAccess()) return
   const normalizedSeconds = Number(durationSeconds)
   if (!Number.isInteger(normalizedSeconds) || normalizedSeconds < 1 || normalizedSeconds > 86400) {
     showFailToast('计时需在1秒至24小时之间')
@@ -214,6 +244,7 @@ onBeforeUnmount(() => {
   <section class="page home-page">
     <header class="home-header">
       <h1>蓝味食笺</h1>
+      <button class="license-entry" :class="{ expired: license?.readOnly || license?.clockTampered }" type="button" @click="router.push('/license')"><van-icon name="shield-o" />{{ licenseText }}</button>
       <div class="home-toolbar">
         <button class="plan-selector" type="button" @click="router.push('/plans')">
           <span>{{ currentPlan?.name || '方案一' }}</span>
@@ -364,6 +395,9 @@ onBeforeUnmount(() => {
   letter-spacing: 2px;
   text-align: center;
 }
+
+.license-entry { display: flex; align-items: center; gap: 5px; margin: 10px auto 0; padding: 5px 10px; border: 0; border-radius: 14px; background: var(--brand-soft); color: var(--brand-color); font-size: 12px; }
+.license-entry.expired { background: var(--wood-soft); color: #9a714c; }
 
 .home-toolbar {
   display: flex;

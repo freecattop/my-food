@@ -33,6 +33,22 @@ const allFilteredSelected = computed(() => filteredItems.value.length > 0
   && filteredItems.value.every((item) => selectedIdSet.value.has(item.id)))
 const visibleRecommendations = computed(() => completeOnly.value ? recommendations.value.filter((item) => item.complete) : recommendations.value)
 
+async function guardWriteAccess() {
+  if (!store.state.license?.readOnly && !store.state.license?.clockTampered) return true
+  try {
+    await showConfirmDialog({
+      title: '当前为只读模式',
+      message: '试用期已结束，当前为只读模式（仍可正常查看与导出备份）。是否前往输入激活码解锁全部功能？',
+      confirmButtonText: '去输入激活码',
+      cancelButtonText: '暂不'
+    })
+    router.push('/license')
+  } catch {
+    // 用户取消前往授权页。
+  }
+  return false
+}
+
 async function load() {
   if (!store.state.initialized) await store.refresh()
   if (!store.state.selectedPlanId) return
@@ -108,7 +124,8 @@ function handleInventoryRow(item) {
   openEdit(item)
 }
 
-function openAdd(name = '') {
+async function openAdd(name = '') {
+  if (!await guardWriteAccess()) return
   form.id = 0
   form.name = name
   form.amount = ''
@@ -116,7 +133,8 @@ function openAdd(name = '') {
   editorVisible.value = true
 }
 
-function openEdit(item) {
+async function openEdit(item) {
+  if (!await guardWriteAccess()) return
   form.id = item.id
   form.name = item.name
   form.amount = item.amount || ''
@@ -126,6 +144,7 @@ function openEdit(item) {
 
 async function saveItem() {
   if (saving.value) return
+  if (!await guardWriteAccess()) return
   saving.value = true
   try {
     await store.saveFridgeItem({ ...form, planId: store.state.selectedPlanId })
@@ -140,6 +159,7 @@ async function saveItem() {
 }
 
 async function removeItem(item) {
+  if (!await guardWriteAccess()) return
   try {
     await showConfirmDialog({ title: '移除食材', message: `确定从冰箱移除“${item.name}”吗？`, confirmButtonText: '移除' })
     await store.deleteFridgeItem(item.id)
@@ -151,6 +171,7 @@ async function removeItem(item) {
 
 async function deleteSelectedItems() {
   if (!selectedCount.value || deletingBatch.value) return
+  if (!await guardWriteAccess()) return
   const count = selectedCount.value
   try {
     await showConfirmDialog({

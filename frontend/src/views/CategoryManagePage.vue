@@ -12,19 +12,38 @@ const editorMode = ref('create')
 const editingCategory = ref(null)
 const currentPlan = computed(() => store.currentPlan.value)
 
-function openCreate() {
+async function guardWriteAccess() {
+  if (!store.state.license?.readOnly && !store.state.license?.clockTampered) return true
+  try {
+    await showConfirmDialog({
+      title: '当前为只读模式',
+      message: '试用期已结束，当前为只读模式（仍可正常查看与导出备份）。是否前往输入激活码解锁全部功能？',
+      confirmButtonText: '去输入激活码',
+      cancelButtonText: '暂不'
+    })
+    router.push('/license')
+  } catch {
+    // 用户取消前往授权页。
+  }
+  return false
+}
+
+async function openCreate() {
+  if (!await guardWriteAccess()) return
   editorMode.value = 'create'
   editingCategory.value = null
   editorVisible.value = true
 }
 
-function openRename(category) {
+async function openRename(category) {
+  if (!await guardWriteAccess()) return
   editorMode.value = 'rename'
   editingCategory.value = category
   editorVisible.value = true
 }
 
 async function saveName(name) {
+  if (!await guardWriteAccess()) return
   try {
     if (editorMode.value === 'create') await store.createCategory(currentPlan.value.id, name)
     else await store.renameCategory(editingCategory.value.id, name)
@@ -36,6 +55,7 @@ async function saveName(name) {
 }
 
 async function deleteCategory(category) {
+  if (!await guardWriteAccess()) return
   try {
     const recipeCount = await store.getCategoryRecipeCount(category.id)
     await showConfirmDialog({ title: '删除分类', message: `“${category.name}”下共有 ${recipeCount} 道菜谱，删除后将移入未分类。`, confirmButtonText: '删除' })

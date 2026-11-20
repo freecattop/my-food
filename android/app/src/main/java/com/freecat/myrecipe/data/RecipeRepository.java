@@ -8,6 +8,7 @@ import com.freecat.myrecipe.db.entity.Ingredient;
 import com.freecat.myrecipe.db.entity.Plan;
 import com.freecat.myrecipe.db.entity.Recipe;
 import com.freecat.myrecipe.db.entity.RecipeStep;
+import com.freecat.myrecipe.license.LicenseManager;
 
 import java.io.File;
 import java.io.IOException;
@@ -25,10 +26,12 @@ public class RecipeRepository {
 
     private final AppDatabase database;
     private final File imagesDir;
+    private final LicenseManager licenseManager;
 
     public RecipeRepository(Context context) {
         database = AppDatabase.getInstance(context);
         imagesDir = new File(context.getApplicationContext().getFilesDir(), "images");
+        licenseManager = new LicenseManager(context);
     }
 
     public RecipeDetail getRecipeDetail(long recipeId) {
@@ -42,6 +45,7 @@ public class RecipeRepository {
     }
 
     public RecipeDetail saveRecipe(SaveRecipeRequest request) {
+        licenseManager.requireActiveWriteAccess();
         if (request == null) {
             throw new IllegalArgumentException("菜谱数据无效");
         }
@@ -97,6 +101,7 @@ public class RecipeRepository {
     }
 
     public void deleteRecipe(long recipeId) {
+        licenseManager.requireActiveWriteAccess();
         Set<String> imageFileNames = collectRecipeImageFileNames(recipeId);
         database.runInTransaction(() -> {
             Recipe recipe = requiredRecipe(recipeId);

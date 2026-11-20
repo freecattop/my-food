@@ -11,6 +11,7 @@ const state = reactive({
   timerRemainingMillis: 0,
   timerPermissions: null,
   importPreview: null,
+  license: null,
   loading: false,
   initialized: false
 })
@@ -33,8 +34,14 @@ function applyCookingState(payload) {
 async function refresh() {
   state.loading = true
   try {
-    applyBootstrap(await callNative('getBootstrapState'))
-    applyCookingState(await callNative('getCookingState'))
+    const [bootstrap, cookingState, license] = await Promise.all([
+      callNative('getBootstrapState'),
+      callNative('getCookingState'),
+      callNative('getLicenseState')
+    ])
+    applyBootstrap(bootstrap)
+    applyCookingState(cookingState)
+    state.license = license
   } finally {
     state.loading = false
   }
@@ -67,6 +74,15 @@ export function useAppStore() {
     getPlanRecipeCount: (planId) => callNative('getPlanRecipeCount', { planId }),
     getPlanImpact: (planId) => callNative('getPlanImpact', { planId }),
     getCategoryRecipeCount: (categoryId) => callNative('getCategoryRecipeCount', { categoryId }),
+    async refreshLicense() {
+      state.license = await callNative('getLicenseState')
+      return state.license
+    },
+    async activateLicense(code) {
+      const result = await callNative('activateLicense', { code })
+      state.license = result?.state || await callNative('getLicenseState')
+      return result
+    },
     listFridgeItems: (planId = state.selectedPlanId) => callNative('listFridgeItems', { planId }),
     saveFridgeItem: (item) => callNative('saveFridgeItem', item),
     deleteFridgeItem: (id) => callNative('deleteFridgeItem', { id }),

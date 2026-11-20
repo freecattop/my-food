@@ -8,6 +8,7 @@ import com.freecat.myrecipe.db.entity.FridgeItem;
 import com.freecat.myrecipe.db.entity.Ingredient;
 import com.freecat.myrecipe.db.entity.Plan;
 import com.freecat.myrecipe.db.entity.Recipe;
+import com.freecat.myrecipe.license.LicenseManager;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -24,9 +25,11 @@ public class FridgeMenuRepository {
     private static final String FREEZER = "freezer";
     private static final String PANTRY = "pantry";
     private final AppDatabase database;
+    private final LicenseManager licenseManager;
 
     public FridgeMenuRepository(Context context) {
         database = AppDatabase.getInstance(context.getApplicationContext());
+        licenseManager = new LicenseManager(context);
     }
 
     public List<FridgeItem> listFridgeItems(long planId) {
@@ -35,6 +38,7 @@ public class FridgeMenuRepository {
     }
 
     public FridgeItem saveFridgeItem(SaveFridgeItemRequest request) {
+        licenseManager.requireActiveWriteAccess();
         if (request == null) {
             throw new IllegalArgumentException("库存数据无效");
         }
@@ -84,6 +88,7 @@ public class FridgeMenuRepository {
     }
 
     public void deleteFridgeItem(long id) {
+        licenseManager.requireActiveWriteAccess();
         if (database.fridgeItemDao().findById(id) == null) {
             throw new IllegalArgumentException("库存食材不存在");
         }
@@ -91,6 +96,7 @@ public class FridgeMenuRepository {
     }
 
     public void deleteFridgeItems(List<Long> ids) {
+        licenseManager.requireActiveWriteAccess();
         if (ids == null || ids.isEmpty()) {
             throw new IllegalArgumentException("请选择要删除的食材");
         }

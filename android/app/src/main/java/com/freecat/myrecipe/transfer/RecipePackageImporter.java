@@ -12,6 +12,7 @@ import com.freecat.myrecipe.db.entity.Plan;
 import com.freecat.myrecipe.db.entity.Recipe;
 import com.freecat.myrecipe.db.entity.RecipeStep;
 import com.google.gson.Gson;
+import com.freecat.myrecipe.license.LicenseManager;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
@@ -45,12 +46,14 @@ public class RecipePackageImporter {
     private final AppDatabase database;
     private final File imagesDir;
     private final Gson gson = new Gson();
+    private final LicenseManager licenseManager;
     private final Map<String, PreparedImport> preparedImports = new HashMap<>();
 
     public RecipePackageImporter(Context context) {
         this.context = context.getApplicationContext();
         database = AppDatabase.getInstance(this.context);
         imagesDir = new File(this.context.getFilesDir(), "images");
+        licenseManager = new LicenseManager(this.context);
     }
 
     public synchronized ImportPreviewResult prepareImport(Uri uri) throws IOException {
@@ -118,6 +121,7 @@ public class RecipePackageImporter {
     }
 
     public synchronized ImportCommitResult commitImport(String previewToken, long targetPlanId, String customTitle) throws IOException {
+        licenseManager.requireActiveWriteAccess();
         PreparedImport prepared = preparedImports.get(previewToken);
         if (prepared == null) {
             throw new IllegalArgumentException("导入预览已失效，请重新选择文件");

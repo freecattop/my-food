@@ -12,19 +12,38 @@ const editorMode = ref('create')
 const editingPlan = ref(null)
 const canDeletePlans = computed(() => store.state.plans.length > 1)
 
-function openCreate() {
+async function guardWriteAccess() {
+  if (!store.state.license?.readOnly && !store.state.license?.clockTampered) return true
+  try {
+    await showConfirmDialog({
+      title: '当前为只读模式',
+      message: '试用期已结束，当前为只读模式（仍可正常查看与导出备份）。是否前往输入激活码解锁全部功能？',
+      confirmButtonText: '去输入激活码',
+      cancelButtonText: '暂不'
+    })
+    router.push('/license')
+  } catch {
+    // 用户取消前往授权页。
+  }
+  return false
+}
+
+async function openCreate() {
+  if (!await guardWriteAccess()) return
   editorMode.value = 'create'
   editingPlan.value = null
   editorVisible.value = true
 }
 
-function openRename(plan) {
+async function openRename(plan) {
+  if (!await guardWriteAccess()) return
   editorMode.value = 'rename'
   editingPlan.value = plan
   editorVisible.value = true
 }
 
 async function saveName(name) {
+  if (!await guardWriteAccess()) return
   try {
     if (editorMode.value === 'create') await store.createPlan(name)
     else await store.renamePlan(editingPlan.value.id, name)
@@ -45,6 +64,7 @@ async function selectPlan(plan) {
 }
 
 async function clearPlan(plan) {
+  if (!await guardWriteAccess()) return
   try {
     const recipeCount = await store.getPlanRecipeCount(plan.id)
     await showConfirmDialog({ title: '清空方案', message: `“${plan.name}”中共有 ${recipeCount} 道菜谱，将同时删除关联图片。此操作无法恢复。`, confirmButtonText: '清空' })
@@ -56,6 +76,7 @@ async function clearPlan(plan) {
 }
 
 async function deletePlan(plan) {
+  if (!await guardWriteAccess()) return
   try {
     const impact = await store.getPlanImpact(plan.id)
     await showConfirmDialog({ title: '删除方案', message: `“${plan.name}”包含 ${impact.categoryCount} 个分类、${impact.recipeCount} 道菜谱和 ${impact.imageCount} 张图片，删除后无法恢复。`, confirmButtonText: '删除' })

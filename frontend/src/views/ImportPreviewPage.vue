@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
-import { showFailToast, showSuccessToast } from 'vant'
+import { showConfirmDialog, showFailToast, showSuccessToast } from 'vant'
 import { onBeforeRouteLeave, useRouter } from 'vue-router'
 import { useAppStore } from '../stores/app'
 
@@ -22,6 +22,22 @@ const hasDuplicateTitle = computed(() => {
   const title = customRecipeTitle.value.trim()
   return Boolean(isRecipe.value && title && targetPlanRecipes.value.some((recipe) => String(recipe.title || '').trim() === title))
 })
+
+async function guardWriteAccess() {
+  if (!store.state.license?.readOnly && !store.state.license?.clockTampered) return true
+  try {
+    await showConfirmDialog({
+      title: '当前为只读模式',
+      message: '试用期已结束，当前为只读模式（仍可正常查看与导出备份）。是否前往输入激活码解锁全部功能？',
+      confirmButtonText: '去激活',
+      cancelButtonText: '暂不'
+    })
+    router.push('/license')
+  } catch {
+    // 用户取消前往授权页。
+  }
+  return false
+}
 
 function formatDate(timestamp) {
   if (!timestamp) return '未知时间'
@@ -70,6 +86,7 @@ function restoreOriginalTitle() {
 
 async function commitImport() {
   if (!preview.value || importing.value) return
+  if (!await guardWriteAccess()) return
   if (isRecipe.value && !targetPlanId.value) {
     showFailToast('请选择目标方案')
     return

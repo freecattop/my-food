@@ -7,6 +7,7 @@ import com.freecat.myrecipe.db.entity.ActiveTimer;
 import com.freecat.myrecipe.db.entity.CookingSession;
 import com.freecat.myrecipe.db.entity.CookingLog;
 import com.freecat.myrecipe.db.entity.Recipe;
+import com.freecat.myrecipe.license.LicenseManager;
 import com.freecat.myrecipe.timer.RecipeTimerManager;
 import com.google.gson.Gson;
 import com.google.gson.reflect.TypeToken;
@@ -23,12 +24,14 @@ public class CookingRepository {
     private final RecipeRepository recipeRepository;
     private final RecipeTimerManager timerManager;
     private final Gson gson;
+    private final LicenseManager licenseManager;
 
     public CookingRepository(Context context, RecipeRepository recipeRepository, RecipeTimerManager timerManager) {
         database = AppDatabase.getInstance(context);
         this.recipeRepository = recipeRepository;
         this.timerManager = timerManager;
         gson = new Gson();
+        licenseManager = new LicenseManager(context);
     }
 
     public CookingState getCookingState() {
@@ -49,6 +52,7 @@ public class CookingRepository {
     }
 
     public CookingState startCooking(long recipeId, boolean replaceExisting) {
+        licenseManager.requireActiveWriteAccess();
         CookingSession activeSession = database.cookingSessionDao().findActiveSession();
         if (activeSession != null && activeSession.recipeId != recipeId) {
             if (!replaceExisting) {
@@ -76,6 +80,7 @@ public class CookingRepository {
     }
 
     public CookingState updateCookingProgress(List<Long> checkedIngredientIds, List<Long> completedStepIds) {
+        licenseManager.requireActiveWriteAccess();
         CookingSession session = requiredSession();
         session.checkedIngredientIdsJson = gson.toJson(checkedIngredientIds == null ? new ArrayList<Long>() : checkedIngredientIds);
         session.completedStepIdsJson = gson.toJson(completedStepIds == null ? new ArrayList<Long>() : completedStepIds);
@@ -84,6 +89,7 @@ public class CookingRepository {
     }
 
     public CookingState finishCooking(boolean recordCount, String reviewNote) {
+        licenseManager.requireActiveWriteAccess();
         CookingSession session = requiredSession();
         final long recipeId = session.recipeId;
         final String normalizedNote = normalizeReviewNote(reviewNote);
@@ -98,6 +104,7 @@ public class CookingRepository {
     }
 
     public RecipeRepository.RecipeDetail recordManualCook(long recipeId, String reviewNote) {
+        licenseManager.requireActiveWriteAccess();
         final String normalizedNote = normalizeReviewNote(reviewNote);
         database.runInTransaction(() -> {
             Recipe recipe = database.recipeDao().findById(recipeId);

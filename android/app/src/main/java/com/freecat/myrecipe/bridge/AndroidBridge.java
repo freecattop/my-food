@@ -8,6 +8,7 @@ import com.freecat.myrecipe.data.PlanRepository;
 import com.freecat.myrecipe.data.CookingRepository;
 import com.freecat.myrecipe.data.FridgeMenuRepository;
 import com.freecat.myrecipe.data.RecipeRepository;
+import com.freecat.myrecipe.license.LicenseManager;
 import com.freecat.myrecipe.timer.RecipeTimerManager;
 import com.freecat.myrecipe.transfer.RecipePackageExporter;
 import com.freecat.myrecipe.transfer.RecipePackageImporter;
@@ -32,6 +33,7 @@ public class AndroidBridge {
     private final RecipePackageExporter packageExporter;
     private final RecipePackageImporter packageImporter;
     private final RecipeQrCodec qrCodec;
+    private final LicenseManager licenseManager;
     private Uri pendingImportUri;
     private final Gson gson;
     private final ExecutorService executor;
@@ -50,6 +52,7 @@ public class AndroidBridge {
         this.packageExporter = new RecipePackageExporter(webView.getContext());
         this.packageImporter = new RecipePackageImporter(webView.getContext());
         this.qrCodec = new RecipeQrCodec();
+        this.licenseManager = new LicenseManager(webView.getContext());
         this.gson = new Gson();
         this.executor = Executors.newSingleThreadExecutor();
     }
@@ -60,6 +63,27 @@ public class AndroidBridge {
             @Override
             public Object run() {
                 return repository.getBootstrapState();
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void getLicenseState(String ignoredRequestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                return licenseManager.getLicenseState();
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void activateLicense(final String requestJson, String callbackId) {
+        execute(callbackId, new BridgeWork() {
+            @Override
+            public Object run() {
+                LicenseActivationRequest request = parseRequest(requestJson, LicenseActivationRequest.class, "激活码无效");
+                return licenseManager.activate(request.code);
             }
         });
     }
@@ -757,6 +781,10 @@ public class AndroidBridge {
         public String previewToken;
         public long targetPlanId;
         public String customTitle;
+    }
+
+    public static class LicenseActivationRequest {
+        public String code;
     }
 
     public static class ExportResponse {

@@ -1,5 +1,6 @@
 const pendingCalls = new Map()
 let sequence = 0
+const DEFAULT_TRIAL_MINUTES = 2
 
 const mockState = {
   plans: [],
@@ -12,7 +13,8 @@ const mockState = {
   selectedPlanId: 0,
   cookingSession: null,
   activeTimer: null,
-  pendingImportPreview: null
+  pendingImportPreview: null,
+  license: { firstInstallAt: Date.now(), permanent: false, activated: false }
 }
 
 function nextId() {
@@ -22,6 +24,31 @@ function nextId() {
 
 function clone(value) {
   return JSON.parse(JSON.stringify(value))
+}
+
+function mockLicenseState() {
+  const now = Date.now()
+  const license = mockState.license
+  const trialExpireAt = license.firstInstallAt + DEFAULT_TRIAL_MINUTES * 60000
+  const permanent = license.permanent === true
+  const activated = permanent || Number(license.licenseExpireAt || 0) > now
+  const status = permanent ? 'permanent' : activated ? 'licensed' : now < trialExpireAt ? 'trial' : 'expired'
+  const expiresAt = permanent ? 0 : activated ? license.licenseExpireAt : trialExpireAt
+  return {
+    status,
+    deviceCode: 'BF8A-92C1-4E0D',
+    rawDeviceId: 'BF8A92C14E0D',
+    firstInstallAt: license.firstInstallAt,
+    trialExpireAt,
+    licenseExpireAt: Number(license.licenseExpireAt || 0),
+    remainingDays: permanent ? 0 : Math.max(0, Math.ceil((expiresAt - now) / 86400000)),
+    remainingMinutes: permanent ? 0 : Math.max(0, Math.ceil((expiresAt - now) / 60000)),
+    activated,
+    permanent,
+    readOnly: status === 'expired',
+    clockTampered: false,
+    publicKeyConfigured: true
+  }
 }
 
 function imageFileUrl(value) {
@@ -512,6 +539,13 @@ function importMockPreview(payload) {
 function callMock(method, payload) {
   const now = Date.now()
   if (method === 'getBootstrapState') return mockBootstrap()
+  if (method === 'getLicenseState') return mockLicenseState()
+  if (method === 'activateLicense') {
+    const code = String(payload.code || '').replace(/[\s-]/g, '').toUpperCase()
+    if (code !== 'BF1PERMANENT') throw new Error('浏览器调试模式仅支持模拟码 BF1-PERMANENT')
+    mockState.license.permanent = true
+    return { message: '永久激活成功', state: mockLicenseState() }
+  }
   if (method === 'createPlan') {
     const name = requiredText(payload.name, '方案名称')
     if (mockState.plans.some((item) => item.name === name)) throw new Error('方案名称已存在')

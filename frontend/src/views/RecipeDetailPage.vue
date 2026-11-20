@@ -41,6 +41,22 @@ const displayedCookingLogs = computed(() => {
   return showAllCookingLogs.value ? logs : logs.slice(0, 3)
 })
 
+async function guardWriteAccess() {
+  if (!store.state.license?.readOnly && !store.state.license?.clockTampered) return true
+  try {
+    await showConfirmDialog({
+      title: '当前为只读模式',
+      message: '试用期已结束，当前为只读模式（仍可正常查看与导出备份）。是否前往输入激活码解锁全部功能？',
+      confirmButtonText: '去输入激活码',
+      cancelButtonText: '暂不'
+    })
+    router.push('/license')
+  } catch {
+    // 用户取消前往授权页。
+  }
+  return false
+}
+
 function normalizeIngredientName(value) {
   const aliases = { 西红柿: '番茄', 蕃茄: '番茄', 小青菜: '青菜', 白菜: '青菜', 大葱: '葱', 生姜: '姜', 蒜头: '蒜' }
   const name = String(value || '').trim().replace(/\s+/g, '').toLowerCase()
@@ -106,6 +122,7 @@ async function load() {
 
 async function recordManualCook() {
   if (!recipe.value || manualCooking.value) return
+  if (!await guardWriteAccess()) return
   manualCooking.value = true
   try {
     detail.value = await store.recordManualCook(recipe.value.id, manualReviewNote.value)
@@ -131,6 +148,7 @@ async function copyMissingIngredients() {
 
 async function addMissingToFridge() {
   if (!recipe.value || !missingIngredients.value.length || addingMissing.value) return
+  if (!await guardWriteAccess()) return
   addingMissing.value = true
   try {
     for (const ingredient of missingIngredients.value) {
@@ -147,6 +165,7 @@ async function addMissingToFridge() {
 
 async function deleteRecipe() {
   if (!recipe.value || deleting.value || isCookingThisRecipe.value) return
+  if (!await guardWriteAccess()) return
   try {
     await showConfirmDialog({ title: '删除菜谱', message: `将删除“${recipe.value.title}”及其食材、步骤和图片，此操作无法恢复。`, confirmButtonText: '删除' })
     deleting.value = true
@@ -162,6 +181,7 @@ async function deleteRecipe() {
 
 async function startCooking() {
   if (!recipe.value) return
+  if (!await guardWriteAccess()) return
   if (isCookingThisRecipe.value) {
     router.push('/cooking')
     return
@@ -183,6 +203,14 @@ async function startCooking() {
   } catch (error) {
     if (error?.message) showFailToast(error.message)
   }
+}
+
+async function openManualCookDialog() {
+  if (await guardWriteAccess()) manualCookVisible.value = true
+}
+
+async function openRecipeEditor() {
+  if (await guardWriteAccess()) router.push(`/recipe/${recipe.value.id}/edit`)
 }
 
 function shareRecipe() {
@@ -252,7 +280,7 @@ onMounted(load)
             <p v-if="recipe.cookCount">已烹饪 {{ recipe.cookCount }} 次 · 最近一次：{{ formatLastCooked(recipe.lastCookedAt) }}</p>
             <p v-else>尚未下厨制作过</p>
           </div>
-          <button class="manual-cook-button" type="button" @click="manualCookVisible = true">+1 记一次</button>
+          <button class="manual-cook-button" type="button" @click="openManualCookDialog">+1 记一次</button>
         </div>
         <div v-if="displayedCookingLogs.length" class="cooking-log-list">
           <article v-for="log in displayedCookingLogs" :key="log.id" class="cooking-log-item">
@@ -296,7 +324,7 @@ onMounted(load)
       <van-button block type="primary" @click="startCooking">{{ isCookingThisRecipe ? '继续制作' : '开始制作' }}</van-button>
       <div class="secondary-actions">
         <van-button plain type="primary" @click="shareRecipe">分享</van-button>
-        <van-button plain type="primary" :disabled="isCookingThisRecipe" @click="router.push(`/recipe/${recipe.id}/edit`)">编辑</van-button>
+        <van-button plain type="primary" :disabled="isCookingThisRecipe" @click="openRecipeEditor">编辑</van-button>
         <van-button plain type="danger" :loading="deleting" :disabled="isCookingThisRecipe" @click="deleteRecipe">删除</van-button>
       </div>
     </footer>

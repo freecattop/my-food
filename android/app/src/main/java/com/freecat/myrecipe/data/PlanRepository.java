@@ -11,6 +11,7 @@ import com.freecat.myrecipe.db.entity.Ingredient;
 import com.freecat.myrecipe.db.entity.Plan;
 import com.freecat.myrecipe.db.entity.Recipe;
 import com.freecat.myrecipe.db.entity.RecipeStep;
+import com.freecat.myrecipe.license.LicenseManager;
 
 import java.io.File;
 import java.io.IOException;
@@ -30,11 +31,13 @@ public class PlanRepository {
     private final AppDatabase database;
     private final SharedPreferences preferences;
     private final File imagesDir;
+    private final LicenseManager licenseManager;
 
     public PlanRepository(Context context) {
         database = AppDatabase.getInstance(context);
         preferences = context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE);
         imagesDir = new File(context.getApplicationContext().getFilesDir(), "images");
+        licenseManager = new LicenseManager(context);
     }
 
     public BootstrapState getBootstrapState() {
@@ -58,6 +61,7 @@ public class PlanRepository {
     }
 
     public Plan createPlan(String name) {
+        licenseManager.requireActiveWriteAccess();
         final String normalizedName = requiredText(name, 30, "方案名称");
         return database.runInTransaction(() -> {
             if (database.planDao().findByName(normalizedName) != null) {
@@ -76,6 +80,7 @@ public class PlanRepository {
     }
 
     public void renamePlan(long planId, String name) {
+        licenseManager.requireActiveWriteAccess();
         final String normalizedName = requiredText(name, 30, "方案名称");
         database.runInTransaction(() -> {
             Plan plan = requiredPlan(planId);
@@ -97,6 +102,7 @@ public class PlanRepository {
     }
 
     public void deletePlan(long planId) {
+        licenseManager.requireActiveWriteAccess();
         Set<String> imageFileNames = collectPlanImageFileNames(planId);
         database.runInTransaction(() -> {
             if (database.planDao().count() <= 1) {
@@ -116,6 +122,7 @@ public class PlanRepository {
     }
 
     public void clearPlan(long planId) {
+        licenseManager.requireActiveWriteAccess();
         Set<String> imageFileNames = collectPlanImageFileNames(planId);
         database.runInTransaction(() -> {
             Plan plan = requiredPlan(planId);
@@ -126,6 +133,7 @@ public class PlanRepository {
     }
 
     public Category createCategory(long planId, String name) {
+        licenseManager.requireActiveWriteAccess();
         final String normalizedName = requiredText(name, 30, "分类名称");
         return database.runInTransaction(() -> {
             requiredPlan(planId);
@@ -143,6 +151,7 @@ public class PlanRepository {
     }
 
     public void renameCategory(long categoryId, String name) {
+        licenseManager.requireActiveWriteAccess();
         final String normalizedName = requiredText(name, 30, "分类名称");
         database.runInTransaction(() -> {
             Category category = requiredCategory(categoryId);
@@ -159,6 +168,7 @@ public class PlanRepository {
     }
 
     public void deleteCategory(long categoryId) {
+        licenseManager.requireActiveWriteAccess();
         database.runInTransaction(() -> {
             Category category = requiredCategory(categoryId);
             if (category.system) {

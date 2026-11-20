@@ -1,6 +1,6 @@
 <script setup>
 import { computed, ref } from 'vue'
-import { showFailToast, showSuccessToast } from 'vant'
+import { showConfirmDialog, showFailToast, showSuccessToast } from 'vant'
 import { useRouter } from 'vue-router'
 import { useAppStore } from '../stores/app'
 
@@ -9,8 +9,36 @@ const store = useAppStore()
 const busy = ref('')
 const currentPlan = computed(() => store.currentPlan.value)
 const cooking = computed(() => Boolean(store.state.activeCooking))
+const license = computed(() => store.state.license)
+const licenseText = computed(() => {
+  if (license.value?.clockTampered) return '系统时间异常 · 当前仅可查看与导出'
+  if (license.value?.permanent) return '永久正式版 · 已激活'
+  if (license.value?.activated) return '限时授权已激活'
+  if (license.value?.status === 'trial') {
+    const minutes = Number(license.value.remainingMinutes || 0)
+    return minutes < 1440 ? `试用版 · 剩余 ${minutes} 分钟` : `试用版 · 剩余 ${license.value.remainingDays} 天`
+  }
+  return '已到期 · 当前仅可查看与导出'
+})
+
+async function guardWriteAccess() {
+  if (!license.value?.readOnly && !license.value?.clockTampered) return true
+  try {
+    await showConfirmDialog({
+      title: '当前为只读模式',
+      message: '试用期已结束，当前为只读模式（仍可正常查看与导出备份）。是否前往输入激活码解锁全部功能？',
+      confirmButtonText: '去激活',
+      cancelButtonText: '暂不'
+    })
+    router.push('/license')
+  } catch {
+    // 用户取消前往授权页。
+  }
+  return false
+}
 
 async function pickImport() {
+  if (!await guardWriteAccess()) return
   if (cooking.value) {
     showFailToast('正在制作菜谱中，请先结束制作后再导入')
     return
@@ -27,6 +55,7 @@ async function pickImport() {
 }
 
 async function scanRecipeQrCode() {
+  if (!await guardWriteAccess()) return
   if (cooking.value) {
     showFailToast('正在制作菜谱中，请先结束制作后再导入')
     return
@@ -71,6 +100,7 @@ async function exportBackup() {
 <template>
   <section class="page data-share-page">
     <van-nav-bar title="数据与分享" left-text="返回" left-arrow @click-left="router.back()" />
+    <button class="license-entry" :class="{ expired: license?.readOnly || license?.clockTampered }" type="button" @click="router.push('/license')"><van-icon name="shield-o" /><span>{{ licenseText }}</span><van-icon name="arrow" /></button>
     <section class="share-card">
       <div class="card-heading"><van-icon name="down" size="20" /><h2>导入菜谱包</h2></div>
       <p>从手机文件管理器选择 `.myrecipe` 文件，导入前会先验证并展示预览。</p>
@@ -101,6 +131,7 @@ async function exportBackup() {
 
 <style scoped>
 .data-share-page { padding-bottom: 28px; }
+.license-entry { display: flex; width: calc(100% - 40px); align-items: center; gap: 8px; margin: 16px 20px 0; padding: 12px 14px; border: 1px solid #d8e4e7; border-radius: 12px; background: var(--brand-soft); color: var(--brand-color); text-align: left; }.license-entry span { flex: 1; font-size: 13px; }.license-entry.expired { border-color: #ead9c7; background: var(--wood-soft); color: #9a714c; }
 .share-card { margin: 16px 20px; padding: 16px; border: 1px solid var(--hairline-border); border-radius: 14px; background: var(--card-background); box-shadow: var(--card-shadow); }
 .card-heading { display: flex; align-items: center; gap: 8px; color: var(--brand-color); }
 .card-heading h2 { margin: 0; color: var(--text-primary); font-size: 17px; }

@@ -46,6 +46,22 @@ const selectedCategory = computed(() => store.state.categories.find((item) => it
   || store.state.categories.find((item) => item.system)
   || null)
 
+async function guardWriteAccess() {
+  if (!store.state.license?.readOnly && !store.state.license?.clockTampered) return true
+  try {
+    await showConfirmDialog({
+      title: '当前为只读模式',
+      message: '试用期已结束，当前为只读模式（仍可正常查看与导出备份）。是否前往输入激活码解锁全部功能？',
+      confirmButtonText: '去激活',
+      cancelButtonText: '暂不'
+    })
+    router.push('/license')
+  } catch {
+    // 用户取消前往授权页。
+  }
+  return false
+}
+
 function createEmptyStep() {
   return { description: '', stepImage: null, timerMinutes: '', timerSecondPart: '' }
 }
@@ -297,6 +313,7 @@ function buildRequest() {
 
 async function save() {
   if (saving.value) return
+  if (!await guardWriteAccess()) return
   try {
     const request = buildRequest()
     saving.value = true
