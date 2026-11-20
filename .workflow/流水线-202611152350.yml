@@ -20,17 +20,19 @@ stages:
     - npm config set registry https://registry.npmmirror.com
     - npm --prefix frontend install
     - npm run build:web
-    - echo "==== 2. 配置 JDK 17 ===="
+    - echo "==== 2. 配置 JDK 17（免 APT） ===="
     - |
-      export DEBIAN_FRONTEND=noninteractive
-      mkdir -p /usr/share/man/man1 /etc/apt/apt.conf.d
-      echo 'Acquire::http::Timeout "10";' > /etc/apt/apt.conf.d/99timeout
-      echo 'Acquire::https::Timeout "10";' >> /etc/apt/apt.conf.d/99timeout
-      sed -i 's@[a-zA-Z0-9.-]*ubuntu.com@mirrors.aliyun.com@g' /etc/apt/sources.list || true
-      sed -i 's@https://@http://@g' /etc/apt/sources.list || true
-      apt-get update -qq
-      apt-get install -y -qq --no-install-recommends openjdk-17-jdk-headless wget unzip curl
-    - export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+      command -v curl >/dev/null || { echo "基础镜像缺少 curl"; exit 1; }
+      command -v wget >/dev/null || { echo "基础镜像缺少 wget"; exit 1; }
+      command -v unzip >/dev/null || { echo "基础镜像缺少 unzip"; exit 1; }
+      command -v tar >/dev/null || { echo "基础镜像缺少 tar"; exit 1; }
+      if [ ! -x "/opt/jdk-17/bin/java" ]; then
+        mkdir -p /opt/jdk-17
+        curl -fL --connect-timeout 15 --max-time 120 https://repo.huaweicloud.com/openjdk/17.0.2/openjdk-17.0.2_linux-x64_bin.tar.gz -o /tmp/jdk17.tar.gz
+        tar -xzf /tmp/jdk17.tar.gz -C /opt/jdk-17 --strip-components=1
+        rm -f /tmp/jdk17.tar.gz
+      fi
+    - export JAVA_HOME=/opt/jdk-17
     - export PATH=$JAVA_HOME/bin:$PATH
     - java -version
     - echo "==== 3. 准备 Android SDK 35 ===="
@@ -125,6 +127,7 @@ stages:
     - "~/.gradle/wrapper"
     - "~/.npm"
     - frontend/node_modules
+    - /opt/jdk-17
     - /opt/android-sdk
     strategy:
       retry: "0"
