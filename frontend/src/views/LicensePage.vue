@@ -28,7 +28,15 @@ function handleCodeInput(value) {
 function formatDate(value) {
   const timestamp = Number(value || 0)
   if (!timestamp) return '永久有效'
-  return new Date(timestamp).toLocaleString('zh-CN', { year: 'numeric', month: 'numeric', day: 'numeric' })
+  return new Date(timestamp).toLocaleString('zh-CN', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false
+  })
 }
 
 const statusTitle = computed(() => {

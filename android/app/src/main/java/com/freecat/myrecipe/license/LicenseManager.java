@@ -115,13 +115,12 @@ public final class LicenseManager {
         if (type == 1 && expireAt <= System.currentTimeMillis()) {
             throw new IllegalArgumentException("激活码已过期");
         }
-        SharedPreferences.Editor editor = preferences.edit();
-        int currentType = preferences.getInt(LICENSE_TYPE, 0);
-        long currentExpire = preferences.getLong(LICENSE_EXPIRE_AT, 0L);
-        if (type == 2 || currentType != 2 && expireAt > currentExpire) {
-            editor.putInt(LICENSE_TYPE, type).putLong(LICENSE_EXPIRE_AT, expireAt)
-                    .putString(ACTIVATION_CODE, normalized).apply();
-        }
+        // 最后一次验签成功的激活码始终作为当前授权，不保留旧永久授权优先级。
+        preferences.edit()
+                .putInt(LICENSE_TYPE, type)
+                .putLong(LICENSE_EXPIRE_AT, expireAt)
+                .putString(ACTIVATION_CODE, normalized)
+                .apply();
         ActivationResult result = new ActivationResult();
         result.state = getLicenseState();
         result.message = result.state.permanent ? "永久激活成功" : "限时激活成功";
