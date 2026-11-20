@@ -6,6 +6,18 @@ android {
     namespace 'com.freecat.myrecipe'
     compileSdk 35
 
+    signingConfigs {
+        fixedSign {
+            def ksFile = file("myrecipe.jks")
+            if (ksFile.exists()) {
+                storeFile ksFile
+                storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: "123456"
+                keyAlias System.getenv("ANDROID_KEY_ALIAS") ?: "myrecipe"
+                keyPassword System.getenv("ANDROID_KEY_PASSWORD") ?: "123456"
+            }
+        }
+    }
+
     defaultConfig {
         applicationId 'com.freecat.myrecipe'
         minSdk 24
@@ -21,6 +33,19 @@ android {
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_1_8
         targetCompatibility JavaVersion.VERSION_1_8
+    }
+
+    buildTypes {
+        debug {
+            if (file("myrecipe.jks").exists()) {
+                signingConfig signingConfigs.fixedSign
+            }
+        }
+        release {
+            if (file("myrecipe.jks").exists()) {
+                signingConfig signingConfigs.fixedSign
+            }
+        }
     }
 }
 

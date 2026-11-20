@@ -2,6 +2,8 @@ package com.freecat.myrecipe.license;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.media.MediaDrm;
+import android.os.Build;
 import android.provider.Settings;
 import android.util.Base64;
 
@@ -19,7 +21,6 @@ public final class LicenseManager {
     public static final long DEFAULT_TRIAL_MINUTES = 2L;
     private static final String PUBLIC_KEY_BASE64 = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEHhCzvtgcrQbXsj8CQkLnV6lQyxdPgj7qiHWEJ5kAMeAV8yo1Re2CpwImQHqPtobWGaX42lqAlosFBimtTkyrGA==";
     private static final String PREFS = "blue_flavor_license";
-    private static final String DEVICE_SEED = "device_seed";
     private static final String FIRST_INSTALL_AT = "firstInstallAt";
     private static final String MAX_SEEN_TIMESTAMP = "maxSeenTimestamp";
     private static final String LICENSE_TYPE = "licenseType";
@@ -29,6 +30,7 @@ public final class LicenseManager {
     private static final long DAY_MILLIS = 86400_000L;
     private static final long MINUTE_MILLIS = 60_000L;
     private static final long CLOCK_TOLERANCE_MILLIS = 60_000L;
+    private static final UUID WIDEVINE_UUID = new UUID(0xEDEF8BA979D64ACEL, 0xA3C827DCD51D21EDL);
 
     private final Context context;
     private final SharedPreferences preferences;
@@ -198,21 +200,47 @@ public final class LicenseManager {
     }
 
     private String getRawDeviceId() {
-        String androidId = Settings.Secure.getString(context.getContentResolver(), Settings.Secure.ANDROID_ID);
-        if (androidId == null || androidId.trim().length() == 0) {
-            androidId = preferences.getString(DEVICE_SEED, null);
-            if (androidId == null) {
-                androidId = UUID.randomUUID().toString();
-                preferences.edit().putString(DEVICE_SEED, androidId).apply();
+        byte[] stableIdentity = readWidevineDeviceId();
+        if (stableIdentity == null || stableIdentity.length == 0) {
+            String androidId = Settings.Secure.getString(context.getContentResolver(), Settings.Secure.ANDROID_ID);
+            if (androidId == null || androidId.trim().length() == 0
+                    || "9774d56d682e549c".equalsIgnoreCase(androidId.trim())) {
+                androidId = "";
             }
+            String hardwareFingerprint = Build.BOARD + "|" + Build.BRAND + "|" + Build.DEVICE + "|"
+                    + Build.HARDWARE + "|" + Build.MANUFACTURER + "|" + Build.MODEL + "|" + Build.PRODUCT;
+            stableIdentity = (androidId + "|" + hardwareFingerprint).getBytes(StandardCharsets.UTF_8);
         }
         try {
-            byte[] digest = MessageDigest.getInstance("SHA-256").digest(androidId.getBytes(StandardCharsets.UTF_8));
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(stableIdentity);
             StringBuilder result = new StringBuilder();
             for (byte item : digest) result.append(String.format("%02X", item));
             return result.substring(0, 12);
         } catch (Exception exception) {
             throw new IllegalStateException("无法生成设备码", exception);
+        }
+    }
+
+    private byte[] readWidevineDeviceId() {
+        MediaDrm mediaDrm = null;
+        try {
+            mediaDrm = new MediaDrm(WIDEVINE_UUID);
+            byte[] deviceId = mediaDrm.getPropertyByteArray(MediaDrm.PROPERTY_DEVICE_UNIQUE_ID);
+            return deviceId == null || deviceId.length == 0 ? null : deviceId;
+        } catch (Exception ignored) {
+            return null;
+        } finally {
+            if (mediaDrm != null) {
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        mediaDrm.close();
+                    } else {
+                        mediaDrm.release();
+                    }
+                } catch (Exception ignored) {
+                    // 某些设备的 DRM 实现可能不支持释放调用，忽略释放异常即可。
+                }
+            }
         }
     }
 

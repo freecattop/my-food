@@ -77,7 +77,20 @@ stages:
     - EOF
     - ""
     - ""
-    - echo "==== 6. 编译打包 APK ===="
+    - echo "==== 6. 还原固定签名证书 ===="
+    - |
+      if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+        echo "❌ 未检测到 ANDROID_KEYSTORE_BASE64 环境变量，请先在 Gitee 流水线环境变量中配置"
+        exit 1
+      fi
+      echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/app/myrecipe.jks
+      if [ ! -s android/app/myrecipe.jks ]; then
+        echo "❌ 固定签名证书还原失败"
+        exit 1
+      fi
+      echo "✅ 已还原固定签名证书 android/app/myrecipe.jks"
+    - ""
+    - echo "==== 7. 编译打包 APK ===="
     - export GRADLE_OPTS="-Xmx2048m -XX:MaxMetaspaceSize=512m -Dorg.gradle.daemon=false
       -Dorg.gradle.workers.max=2"
     - cd android && gradle --no-daemon --stacktrace assembleDebug
@@ -93,7 +106,7 @@ stages:
     - fi
     - ""
     - ""
-    - echo "==== 7. 自动上传蒲公英 ===="
+    - echo "==== 8. 自动上传蒲公英 ===="
     - "RESPONSE=$(curl -s -F \"file=@${APK_FILE}\" \\"
     - "  -F \"_api_key=${PGYER_API_KEY}\" \\"
     - '  -F "buildUpdateDescription=《蓝味食笺》Gitee Go 极速自动构建测试包" \'
