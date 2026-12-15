@@ -26,7 +26,11 @@ onMounted(initialize)
       <van-empty v-else-if="!store.state.initialized" class="page-loading" image="error" :description="loadError">
         <van-button type="primary" size="small" @click="initialize">重新加载</van-button>
       </van-empty>
-      <router-view v-else />
+      <router-view v-else v-slot="{ Component }">
+        <transition name="page-fade" mode="out-in">
+          <component :is="Component" />
+        </transition>
+      </router-view>
     </main>
   </van-config-provider>
 </template>

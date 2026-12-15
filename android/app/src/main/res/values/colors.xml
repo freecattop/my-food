@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="blue_primary">#2563EB</color>
-    <color name="blue_primary_dark">#1D4ED8</color>
-    <color name="surface_light">#F8FAFC</color>
+    <color name="blue_primary">#DC8E4A</color>
+    <color name="blue_primary_dark">#C47634</color>
+    <color name="surface_light">#FDECD2</color>
 </resources>

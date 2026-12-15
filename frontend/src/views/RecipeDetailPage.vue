@@ -3,6 +3,8 @@ import { computed, onMounted, ref } from 'vue'
 import { showConfirmDialog, showDialog, showFailToast, showSuccessToast } from 'vant'
 import { useRoute, useRouter } from 'vue-router'
 import { copyText, imageUrl } from '../utils/bridge'
+import { getRecipeCoverUrl } from '../utils/illustrations'
+import JournalNavBar from '../components/JournalNavBar.vue'
 import { useAppStore } from '../stores/app'
 
 const route = useRoute()
@@ -252,15 +254,14 @@ onMounted(load)
 
 <template>
   <section class="page recipe-detail-page">
-    <van-nav-bar title="菜谱详情" left-text="返回" left-arrow @click-left="router.back()" />
+    <JournalNavBar title="菜谱详情" @back="router.back()" />
     <van-loading v-if="loading" class="page-loading" vertical>正在加载菜谱</van-loading>
     <template v-else-if="recipe">
       <section class="hero-media">
-        <img v-if="recipe.coverImage" :src="imageUrl(recipe.coverImage)" :alt="recipe.title">
-        <div v-else class="cover-placeholder">
-          <van-icon name="photo-o" size="38" />
-          <span>蓝味食笺</span>
-        </div>
+        <img :src="getRecipeCoverUrl(recipe)" :alt="recipe.title">
+        <svg class="hero-wave-mask" viewBox="0 0 390 26" preserveAspectRatio="none" aria-hidden="true">
+          <path d="M0 14C75 2 145 24 220 12C285 2 340 20 390 10V26H0V14Z" fill="#FFF7EA" />
+        </svg>
       </section>
 
       <section class="recipe-header">
@@ -293,7 +294,7 @@ onMounted(load)
 
       <section v-if="detail.ingredients.length" class="detail-section">
         <h2>食材</h2>
-        <div class="ingredient-note">
+        <div class="ingredient-note washi-tape">
           <div v-for="ingredient in ingredientAvailability" :key="ingredient.id" class="ingredient-line" :class="{ owned: ingredient.owned }">
             <span>{{ ingredient.name }}</span>
             <i></i>
@@ -356,8 +357,20 @@ onMounted(load)
 }
 
 .hero-media {
-  height: 230px;
-  background: linear-gradient(145deg, #eef3f5, #dce8eb);
+  position: relative;
+  height: 236px;
+  overflow: hidden;
+  background: linear-gradient(145deg, #fdecd2, #f7dec0);
+}
+
+.hero-wave-mask {
+  position: absolute;
+  right: 0;
+  bottom: -1px;
+  left: 0;
+  width: 100%;
+  height: 22px;
+  pointer-events: none;
 }
 
 .hero-media img,
@@ -435,7 +448,7 @@ onMounted(load)
 .profile-heading h2 { margin: 0; color: var(--text-primary); font-size: 17px; }
 .profile-heading p { margin: 6px 0 0; color: var(--text-secondary); font-size: 13px; }
 .manual-cook-button { flex: 0 0 auto; padding: 6px 9px; border: 0; border-radius: 14px; background: var(--brand-soft); color: var(--brand-color); font-size: 12px; }
-.cooking-log-list { margin-top: 13px; padding-left: 4px; border-left: 1px solid #d7e2e5; }
+.cooking-log-list { margin-top: 13px; padding-left: 4px; border-left: 1.5px solid var(--hairline-border); }
 .cooking-log-item { position: relative; padding: 0 0 11px 13px; }
 .cooking-log-item:last-of-type { padding-bottom: 2px; }
 .log-dot { position: absolute; top: 4px; left: -5px; width: 9px; height: 9px; border-radius: 50%; background: var(--brand-color); }
@@ -451,9 +464,9 @@ onMounted(load)
 
 .ingredient-note {
   padding: 6px 14px;
-  border: 1px solid #ebe3d8;
+  border: 1.5px solid var(--hairline-border);
   border-radius: 14px;
-  background: #f5f2ec;
+  background: var(--card-warm);
 }
 
 .ingredient-line {
@@ -475,7 +488,10 @@ onMounted(load)
   color: var(--text-secondary);
 }
 
-.ingredient-line em { font-style: normal; color: var(--brand-color); font-size: 11px; white-space: nowrap; }.ingredient-line .missing-tag { padding: 2px 5px; border-radius: 8px; background: var(--wood-soft); color: #9a714c; }.shopping-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 10px 0 6px; }.shopping-actions :deep(.van-button) { height: 34px; padding: 0 5px; border-radius: 17px; font-size: 12px; }
+.ingredient-line em { padding: 2px 7px; border-radius: 999px; background: var(--matcha-bg); color: #546e38; font-style: normal; font-size: 11px; font-weight: 600; white-space: nowrap; }
+.ingredient-line .missing-tag { padding: 2px 7px; border-radius: 999px; background: #fce6cb; color: #9e5620; }
+.shopping-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 10px 0 6px; }
+.shopping-actions :deep(.van-button) { height: 34px; padding: 0 5px; border-radius: 17px; font-size: 12px; }
 
 .step-card {
   display: grid;
@@ -483,8 +499,8 @@ onMounted(load)
   gap: 12px;
   margin-bottom: 14px;
   padding: 14px;
-  border: 1px solid var(--hairline-border);
-  border-radius: 14px;
+  border: 1.5px solid var(--hairline-border);
+  border-radius: 16px;
   background: var(--card-background);
   box-shadow: var(--card-shadow);
 }
@@ -495,10 +511,11 @@ onMounted(load)
   height: 32px;
   align-items: center;
   justify-content: center;
-  border-radius: 8px;
-  background: var(--brand-color);
+  border-radius: 10px;
+  background: linear-gradient(180deg, #e79e5b 0%, #d6843f 100%);
   color: #ffffff;
   font-weight: 700;
+  box-shadow: 0 2px 6px rgba(214, 132, 63, 0.25);
 }
 
 .step-content p {
@@ -520,7 +537,7 @@ onMounted(load)
 .cooking-lock {
   margin: 16px;
   padding: 12px;
-  border: 1px solid #d6e2e6;
+  border: 1px solid var(--hairline-border);
   border-radius: 12px;
   background: var(--brand-soft);
   color: var(--brand-color);

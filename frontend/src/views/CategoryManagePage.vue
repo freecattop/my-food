@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import { showConfirmDialog, showFailToast, showSuccessToast } from 'vant'
 import { useRouter } from 'vue-router'
 import NameEditorPopup from '../components/NameEditorPopup.vue'
+import JournalNavBar from '../components/JournalNavBar.vue'
 import { useAppStore } from '../stores/app'
 
 const router = useRouter()
@@ -69,8 +70,8 @@ async function deleteCategory(category) {
 
 <template>
   <section class="page">
+    <JournalNavBar title="分类管理" @back="router.back()" />
     <header class="page-header manage-header">
-      <van-nav-bar title="分类管理" left-text="返回" left-arrow @click-left="router.back()" />
       <p class="page-subtitle">{{ currentPlan?.name || '' }}中的菜谱分类</p>
     </header>
 

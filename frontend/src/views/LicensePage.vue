@@ -4,6 +4,7 @@ import { showFailToast, showSuccessToast } from 'vant'
 import { useRouter } from 'vue-router'
 import { copyText } from '../utils/bridge'
 import { useAppStore } from '../stores/app'
+import JournalNavBar from '../components/JournalNavBar.vue'
 
 const router = useRouter()
 const store = useAppStore()
@@ -99,7 +100,7 @@ onMounted(() => store.refreshLicense().catch((error) => showFailToast(error.mess
 
 <template>
   <section class="page license-page">
-    <van-nav-bar title="授权激活" left-text="返回" left-arrow @click-left="router.back()" />
+    <JournalNavBar title="授权激活" @back="router.back()" />
     <section class="license-card status-card" :class="{ warning: isReadOnly }">
       <van-icon :name="license?.permanent || license?.activated ? 'certificate' : 'shield-o'" size="30" />
       <div><span class="status-badge">{{ license ? statusBadge : '读取中' }}</span><h1>{{ statusTitle }}</h1><p v-if="license?.status === 'trial'">试用到期：{{ formatDate(license?.trialExpireAt) }}</p><p v-else-if="license?.clockTampered">请校正系统时间后重新打开应用。</p><p v-else>授权仅保存在当前设备，数据仍可随时导出备份。</p></div>
@@ -135,11 +136,11 @@ onMounted(() => store.refreshLicense().catch((error) => showFailToast(error.mess
 <style scoped>
 .license-page { padding-bottom: 32px; }
 .license-card { margin: 16px 20px; padding: 16px; border: 1px solid var(--hairline-border); border-radius: 14px; background: var(--card-background); box-shadow: var(--card-shadow); }
-.status-card { display: flex; align-items: flex-start; gap: 12px; border-color: #d8e4e7; background: var(--brand-soft); color: var(--brand-color); }
+.status-card { display: flex; align-items: flex-start; gap: 12px; border-color: var(--hairline-border); background: var(--brand-soft); color: var(--brand-dark); }
 .status-card.warning { border-color: #ead9c7; background: var(--wood-soft); color: #9a714c; }
 .status-card h1, .license-card h2 { margin: 0; color: var(--text-primary); font-size: 18px; }
 .status-card h1 { font-size: 17px; }
-.status-badge { display: inline-flex; margin-bottom: 6px; padding: 3px 8px; border-radius: 10px; background: rgba(107, 142, 155, 0.14); color: var(--brand-color); font-size: 11px; }
+.status-badge { display: inline-flex; margin-bottom: 6px; padding: 3px 8px; border-radius: 10px; background: rgba(220, 142, 74, 0.16); color: var(--brand-dark); font-size: 11px; }
 .status-card p, .license-card p { margin: 7px 0 0; color: var(--text-secondary); font-size: 13px; line-height: 1.65; }
 .readonly-card { background: #fffdf9; }
 .readonly-card :deep(.van-button) { margin-top: 14px; border-radius: 20px; }

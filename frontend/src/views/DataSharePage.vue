@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import { showConfirmDialog, showFailToast, showSuccessToast } from 'vant'
 import { useRouter } from 'vue-router'
 import { useAppStore } from '../stores/app'
+import JournalNavBar from '../components/JournalNavBar.vue'
 
 const router = useRouter()
 const store = useAppStore()
@@ -99,7 +100,7 @@ async function exportBackup() {
 
 <template>
   <section class="page data-share-page">
-    <van-nav-bar title="数据与分享" left-text="返回" left-arrow @click-left="router.back()" />
+    <JournalNavBar title="数据与分享" @back="router.back()" />
     <button class="license-entry" :class="{ expired: license?.readOnly || license?.clockTampered }" type="button" @click="router.push('/license')"><van-icon name="shield-o" /><span>{{ licenseText }}</span><van-icon name="arrow" /></button>
     <section class="share-card">
       <div class="card-heading"><van-icon name="down" size="20" /><h2>导入菜谱包</h2></div>
@@ -131,7 +132,7 @@ async function exportBackup() {
 
 <style scoped>
 .data-share-page { padding-bottom: 28px; }
-.license-entry { display: flex; width: calc(100% - 40px); align-items: center; gap: 8px; margin: 16px 20px 0; padding: 12px 14px; border: 1px solid #d8e4e7; border-radius: 12px; background: var(--brand-soft); color: var(--brand-color); text-align: left; }.license-entry span { flex: 1; font-size: 13px; }.license-entry.expired { border-color: #ead9c7; background: var(--wood-soft); color: #9a714c; }
+.license-entry { display: flex; width: calc(100% - 40px); align-items: center; gap: 8px; margin: 16px 20px 0; padding: 12px 14px; border: 1.5px solid var(--hairline-border); border-radius: 14px; background: var(--brand-soft); color: var(--brand-dark); text-align: left; }.license-entry span { flex: 1; font-size: 13px; }.license-entry.expired { border-color: var(--hairline-border); background: var(--wood-soft); color: #9a6539; }
 .share-card { margin: 16px 20px; padding: 16px; border: 1px solid var(--hairline-border); border-radius: 14px; background: var(--card-background); box-shadow: var(--card-shadow); }
 .card-heading { display: flex; align-items: center; gap: 8px; color: var(--brand-color); }
 .card-heading h2 { margin: 0; color: var(--text-primary); font-size: 17px; }

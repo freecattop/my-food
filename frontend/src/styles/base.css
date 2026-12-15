@@ -1,25 +1,32 @@
 :root {
-  --van-primary-color: #6b8e9b;
+  --van-primary-color: #dc8e4a;
   --van-button-primary-color: #ffffff;
-  --van-button-primary-background: #6b8e9b;
-  --van-button-primary-border-color: #6b8e9b;
-  --van-button-plain-background: #ffffff;
-  --van-danger-color: #c85a53;
-  --van-background: #faf8f5;
-  --van-background-2: #ffffff;
-  --van-border-color: #e8e4dc;
-  --van-border-radius-md: 12px;
-  --page-background: #faf8f5;
-  --card-background: #ffffff;
-  --hairline-border: #e8e4dc;
-  --brand-color: #6b8e9b;
-  --brand-soft: #eef3f5;
-  --wood-color: #b68d66;
-  --wood-soft: #f5efe8;
-  --text-primary: #2c3338;
-  --text-secondary: #7a8288;
-  --card-shadow: 0 2px 10px rgba(44, 51, 56, 0.03);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+  --van-button-primary-background: #dc8e4a;
+  --van-button-primary-border-color: #cc7f3c;
+  --van-button-plain-background: #fffdf7;
+  --van-danger-color: #cf5e50;
+  --van-background: #fff7ea;
+  --van-background-2: #fffdf7;
+  --van-border-color: #dec1a2;
+  --van-border-radius-md: 14px;
+  --page-background: #fff7ea;
+  --page-header-background: #fdecd2;
+  --card-background: #fffdf7;
+  --card-warm: #fff8ec;
+  --hairline-border: #dec1a2;
+  --hairline-soft: #edd8be;
+  --brand-color: #dc8e4a;
+  --brand-dark: #c47634;
+  --brand-soft: #fcead3;
+  --matcha-bg: #edf3e2;
+  --matcha-border: #d7e1c6;
+  --wood-color: #a96d3c;
+  --wood-soft: #faebd6;
+  --text-primary: #4e3320;
+  --text-secondary: #8b6a4e;
+  --text-muted: #ae8d70;
+  --card-shadow: 0 3px 12px rgba(145, 95, 45, 0.08);
+  font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color: var(--text-primary);
   background: var(--page-background);
 }
@@ -33,6 +40,8 @@ body {
   min-width: 320px;
   min-height: 100vh;
   background: var(--page-background);
+  color: var(--text-primary);
+  -webkit-font-smoothing: antialiased;
 }
 
 input,
@@ -42,17 +51,76 @@ textarea {
 
 .app-shell {
   min-height: 100vh;
+  background: var(--page-background);
 }
 
 .page-loading {
   min-height: 100vh;
   justify-content: center;
+  background: var(--page-background);
 }
 
 .page {
   min-height: 100vh;
   padding: 8px 0 32px;
-  background: var(--page-background);
+  background-color: var(--page-background);
+  background-image: radial-gradient(rgba(180, 128, 76, 0.08) 1px, transparent 1px);
+  background-size: 16px 16px;
+}
+
+button {
+  transition: transform 0.14s ease, background-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+button:not(:disabled):active {
+  transform: scale(0.975);
+}
+
+.page-fade-enter-active,
+.page-fade-leave-active {
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.page-fade-enter-from {
+  opacity: 0;
+  transform: translateY(6px);
+}
+
+.page-fade-leave-to {
+  opacity: 0;
+}
+
+.washi-tape {
+  position: relative;
+}
+
+.washi-tape::before {
+  content: "";
+  position: absolute;
+  top: -7px;
+  left: 50%;
+  width: 68px;
+  height: 16px;
+  transform: translateX(-50%) rotate(-1.5deg);
+  border-left: 1px dashed rgba(210, 160, 108, 0.45);
+  border-right: 1px dashed rgba(210, 160, 108, 0.45);
+  border-radius: 3px;
+  background: rgba(247, 211, 155, 0.72);
+  box-shadow: 0 1px 3px rgba(145, 95, 45, 0.1);
+  pointer-events: none;
+}
+
+.stamp-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border: 1px solid #d7b28c;
+  border-radius: 999px;
+  background: #fdebd1;
+  color: #845129;
+  font-size: 11px;
+  font-weight: 700;
 }
 
 .page-header {
@@ -64,6 +132,7 @@ textarea {
   margin: 0;
   color: var(--text-primary);
   font-size: 22px;
+  font-weight: 700;
   line-height: 30px;
 }
 
@@ -77,8 +146,8 @@ textarea {
 .surface {
   margin: 0 20px 14px;
   overflow: hidden;
-  border: 1px solid var(--hairline-border);
-  border-radius: 14px;
+  border: 1.5px solid var(--hairline-border);
+  border-radius: 16px;
   background: var(--card-background);
   box-shadow: var(--card-shadow);
 }
@@ -101,14 +170,24 @@ textarea {
 }
 
 .van-nav-bar {
-  --van-nav-bar-background: var(--page-background);
+  --van-nav-bar-background: transparent;
   --van-nav-bar-title-text-color: var(--text-primary);
-  --van-nav-bar-text-color: var(--brand-color);
-  min-height: 46px;
+  --van-nav-bar-text-color: var(--brand-dark);
+  --van-nav-bar-icon-color: var(--brand-dark);
+  min-height: 50px;
   padding-top: 4px;
   position: relative;
   z-index: 20;
-  background: var(--page-background);
+  background: linear-gradient(180deg, #fde8c8 0%, #fdf2df 78%, #fff7ea 100%);
+  border-bottom: 1.5px solid #e6caa8;
+}
+
+.van-nav-bar::after {
+  border-bottom-color: var(--hairline-soft);
+}
+
+.van-nav-bar__title {
+  font-weight: 700;
 }
 
 .van-cell-group,
@@ -116,7 +195,7 @@ textarea {
   --van-cell-background: var(--card-background);
   --van-cell-text-color: var(--text-primary);
   --van-cell-label-color: var(--text-secondary);
-  --van-cell-border-color: var(--hairline-border);
+  --van-cell-border-color: var(--hairline-soft);
 }
 
 .van-cell-group--inset {
@@ -125,10 +204,65 @@ textarea {
   border-radius: 0;
 }
 
-.van-button--primary {
-  box-shadow: none;
+.van-button--primary:not(.van-button--plain) {
+  background: linear-gradient(180deg, #e79e5b 0%, #d6843f 100%);
+  border-color: #c87a38;
+  box-shadow: 0 4px 10px rgba(214, 132, 63, 0.24);
+}
+
+.van-button--primary.van-button--plain {
+  background: #fffdf7;
+  border-color: var(--hairline-border);
+  color: var(--brand-dark);
+}
+
+.van-tabs {
+  --van-tabs-nav-background: var(--page-background);
+  --van-tabs-bottom-bar-color: var(--brand-color);
+  --van-tab-active-text-color: var(--text-primary);
+  --van-tab-text-color: var(--text-secondary);
 }
 
 .van-popup {
   --van-popup-background: var(--card-background);
+}
+
+.van-dialog {
+  --van-dialog-background: #fffdf7;
+  --van-dialog-header-color: var(--text-primary);
+  --van-dialog-message-color: var(--text-secondary);
+  --van-dialog-confirm-button-text-color: var(--brand-dark);
+  border: 1.5px solid var(--hairline-border);
+}
+
+@media (min-width: 560px) {
+  body {
+    background: #f4e6d2;
+  }
+
+  .app-shell {
+    background: transparent;
+  }
+
+  .page {
+    max-width: 460px;
+    margin: 0 auto;
+    border-left: 1px solid var(--hairline-soft);
+    border-right: 1px solid var(--hairline-soft);
+    box-shadow: 0 8px 32px rgba(140, 90, 44, 0.1);
+  }
+
+  .timer-control,
+  .batch-actions,
+  .guide-actions,
+  .import-actions,
+  .recipe-actions,
+  .save-bar {
+    max-width: 460px;
+    margin: 0 auto;
+  }
+
+  .add-fridge {
+    right: max(20px, calc(50% - 210px)) !important;
+  }
 }

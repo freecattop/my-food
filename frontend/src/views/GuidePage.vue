@@ -1,5 +1,6 @@
 <script setup>
 import { useRouter } from 'vue-router'
+import JournalNavBar from '../components/JournalNavBar.vue'
 
 const router = useRouter()
 
@@ -139,7 +140,7 @@ const guides = [
 
 <template>
   <section class="page guide-page">
-    <van-nav-bar title="使用指南" left-text="返回" left-arrow @click-left="router.back()" />
+    <JournalNavBar title="使用指南" @back="router.back()" />
 
     <section class="brand-card">
       <div class="brand-icon"><van-icon name="notes-o" size="28" /></div>

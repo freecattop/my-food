@@ -17,8 +17,8 @@ import java.util.UUID;
 
 /** 本地离线授权：设备码绑定，激活码由外部发码器使用 ECDSA P-256 签名。 */
 public final class LicenseManager {
-    /** 默认试用时长，单位为分钟；例如 30 表示 30 分钟。 */
-    public static final long DEFAULT_TRIAL_MINUTES = 2L;
+    /** 默认试用时长，单位为分钟；默认 30 天（1 个月 = 30 * 24 * 60 = 43200 分钟）。 */
+    public static final long DEFAULT_TRIAL_MINUTES = 30L * 24L * 60L;
     private static final String PUBLIC_KEY_BASE64 = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEHhCzvtgcrQbXsj8CQkLnV6lQyxdPgj7qiHWEJ5kAMeAV8yo1Re2CpwImQHqPtobWGaX42lqAlosFBimtTkyrGA==";
     private static final String PREFS = "blue_flavor_license";
     private static final String FIRST_INSTALL_AT = "firstInstallAt";

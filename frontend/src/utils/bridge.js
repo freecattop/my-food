@@ -1,6 +1,6 @@
 const pendingCalls = new Map()
 let sequence = 0
-const DEFAULT_TRIAL_MINUTES = 2
+const DEFAULT_TRIAL_MINUTES = 30 * 24 * 60
 
 const mockState = {
   plans: [],
