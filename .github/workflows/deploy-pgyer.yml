@@ -1,0 +1,248 @@
+name: Build & Publish APK to Pgyer
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: '构建类型（默认优先发布正式签名 Release 包）'
+        required: true
+        default: 'release'
+        type: choice
+        options:
+          - release
+          - debug
+      update_description:
+        description: '蒲公英版本更新说明（留空则自动使用最新提交备注）'
+        required: false
+        default: ''
+        type: string
+
+jobs:
+  build-and-publish-pgyer:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build Vue frontend
+        run: |
+          npm --prefix frontend ci
+          npm run build:web
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'gradle'
+
+      - name: Setup Android SDK
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          mkdir -p "$SDK_ROOT"
+          SDKMANAGER=""
+          for candidate in \
+            "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
+            "$SDK_ROOT/cmdline-tools/bin/sdkmanager" \
+            "$(command -v sdkmanager || true)"; do
+            if [ -n "$candidate" ] && [ -x "$candidate" ]; then
+              SDKMANAGER="$candidate"
+              break
+            fi
+          done
+          if [ -z "$SDKMANAGER" ]; then
+            echo "Downloading Android command-line tools..."
+            curl -sSL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o /tmp/cmdline-tools.zip
+            mkdir -p "$SDK_ROOT/cmdline-tools"
+            unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-unpack
+            rm -rf "$SDK_ROOT/cmdline-tools/latest"
+            mv /tmp/cmdline-unpack/cmdline-tools "$SDK_ROOT/cmdline-tools/latest"
+            rm -rf /tmp/cmdline-tools.zip /tmp/cmdline-unpack
+            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          fi
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          set +o pipefail
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          set -o pipefail
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Restore Keystore (if configured)
+        id: keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > android/app/myrecipe.jks
+            echo "has_keystore=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_keystore=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build APK
+        id: build
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          cd android
+          sed -i 's/\r$//' gradlew
+          chmod +x gradlew
+
+          REQUESTED_TYPE="${{ inputs.build_type }}"
+          HAS_KEYSTORE="${{ steps.keystore.outputs.has_keystore }}"
+
+          if [ "$REQUESTED_TYPE" = "release" ] && [ "$HAS_KEYSTORE" = "true" ]; then
+            ./gradlew --no-daemon assembleRelease
+            APK_PATH="android/app/build/outputs/apk/release/app-release.apk"
+            ACTUAL_TYPE="release"
+          else
+            if [ "$REQUESTED_TYPE" = "release" ]; then
+              echo "::warning::未检测到签名证书，已自动回退为 Debug 包构建"
+              ACTUAL_TYPE="debug-fallback"
+            else
+              ACTUAL_TYPE="debug"
+            fi
+            ./gradlew --no-daemon assembleDebug
+            APK_PATH="android/app/build/outputs/apk/debug/app-debug.apk"
+          fi
+
+          cd ..
+          if [ ! -f "$APK_PATH" ]; then
+            echo "::error::未找到构建产物: $APK_PATH"
+            exit 1
+          fi
+
+          echo "apk_path=$APK_PATH" >> "$GITHUB_OUTPUT"
+          echo "actual_type=$ACTUAL_TYPE" >> "$GITHUB_OUTPUT"
+
+      - name: Upload APK to GitHub Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: blue-flavor-pgyer-${{ steps.build.outputs.actual_type }}-apk
+          path: ${{ steps.build.outputs.apk_path }}
+          retention-days: 30
+
+      - name: Publish APK to Pgyer (API v2)
+        env:
+          PGYER_API_KEY: ${{ secrets.PGYER_API_KEY }}
+          PGYER_BUILD_PASSWORD: ${{ secrets.PGYER_BUILD_PASSWORD }}
+          APK_PATH: ${{ steps.build.outputs.apk_path }}
+          ACTUAL_TYPE: ${{ steps.build.outputs.actual_type }}
+          INPUT_DESC: ${{ inputs.update_description }}
+        run: |
+          if [ -z "$PGYER_API_KEY" ]; then
+            echo "::error::未配置 PGYER_API_KEY Secret，请先在 GitHub 仓库 Secrets 中添加。"
+            exit 1
+          fi
+
+          if [ -n "$INPUT_DESC" ]; then
+            UPDATE_DESC="$INPUT_DESC"
+          else
+            COMMIT_MSG="$(git log -1 --pretty=%s)"
+            UPDATE_DESC="《蓝味食笺》(${ACTUAL_TYPE}) ${COMMIT_MSG}"
+          fi
+
+          echo "Step 1: Requesting upload token from Pgyer..."
+          TOKEN_ARGS=(
+            --form-string "_api_key=$PGYER_API_KEY"
+            --form-string "buildType=android"
+            --form-string "buildUpdateDescription=$UPDATE_DESC"
+          )
+          if [ -n "$PGYER_BUILD_PASSWORD" ]; then
+            TOKEN_ARGS+=(
+              --form-string "buildInstallType=2"
+              --form-string "buildPassword=$PGYER_BUILD_PASSWORD"
+            )
+          fi
+
+          TOKEN_RES=$(curl -sS --location "https://www.pgyer.com/apiv2/app/getCOSToken" "${TOKEN_ARGS[@]}")
+          TOKEN_CODE=$(echo "$TOKEN_RES" | jq -r '.code // empty')
+          if [ "$TOKEN_CODE" != "0" ]; then
+            TOKEN_MSG=$(echo "$TOKEN_RES" | jq -r '.message // "Unknown error"')
+            echo "::error::获取蒲公英上传凭证失败 ($TOKEN_CODE): $TOKEN_MSG"
+            exit 1
+          fi
+
+          ENDPOINT=$(echo "$TOKEN_RES" | jq -r '.data.endpoint')
+          COS_KEY=$(echo "$TOKEN_RES" | jq -r '.data.params.key')
+          TOKEN_KEY=$(echo "$TOKEN_RES" | jq -r '.data.key // .data.params.key')
+          SIGNATURE=$(echo "$TOKEN_RES" | jq -r '.data.params.signature')
+          SECURITY_TOKEN=$(echo "$TOKEN_RES" | jq -r '.data.params["x-cos-security-token"]')
+          FILE_NAME=$(basename "$APK_PATH")
+
+          echo "Step 2: Uploading $FILE_NAME to COS..."
+          UPLOAD_HTTP_CODE=$(curl -sS -o /dev/null -w "%{http_code}" --location "$ENDPOINT" \
+            --form-string "key=$COS_KEY" \
+            --form-string "signature=$SIGNATURE" \
+            --form-string "x-cos-security-token=$SECURITY_TOKEN" \
+            --form-string "x-cos-meta-file-name=$FILE_NAME" \
+            --form "file=@$APK_PATH")
+
+          if [ "$UPLOAD_HTTP_CODE" != "204" ] && [ "$UPLOAD_HTTP_CODE" != "200" ]; then
+            echo "::error::APK 上传至蒲公英对象存储失败，HTTP 状态码: $UPLOAD_HTTP_CODE"
+            exit 1
+          fi
+
+          echo "Step 3: Waiting for Pgyer to finish publishing..."
+          BUILD_INFO=""
+          for i in $(seq 1 24); do
+            sleep 5
+            INFO_RES=$(curl -sS --get "https://www.pgyer.com/apiv2/app/buildInfo" \
+              --data-urlencode "_api_key=$PGYER_API_KEY" \
+              --data-urlencode "buildKey=$TOKEN_KEY")
+            INFO_CODE=$(echo "$INFO_RES" | jq -r '.code // empty')
+            if [ "$INFO_CODE" = "0" ]; then
+              BUILD_INFO="$INFO_RES"
+              break
+            elif [ "$INFO_CODE" = "1246" ] || [ "$INFO_CODE" = "1247" ]; then
+              echo "蒲公英正在解析安装包 ($i/24)..."
+            else
+              INFO_MSG=$(echo "$INFO_RES" | jq -r '.message // "Unknown error"')
+              echo "::error::查询蒲公英发布状态失败 ($INFO_CODE): $INFO_MSG"
+              exit 1
+            fi
+          done
+
+          if [ -z "$BUILD_INFO" ]; then
+            echo "::error::等待蒲公英解析超时，请前往蒲公英控制台确认是否已生成版本。"
+            exit 1
+          fi
+
+          SHORTCUT=$(echo "$BUILD_INFO" | jq -r '.data.buildShortcutUrl // empty')
+          BUILD_KEY=$(echo "$BUILD_INFO" | jq -r '.data.buildKey // empty')
+          VERSION=$(echo "$BUILD_INFO" | jq -r '.data.buildVersion // empty')
+          BUILD_NO=$(echo "$BUILD_INFO" | jq -r '.data.buildBuildVersion // empty')
+          QR_URL=$(echo "$BUILD_INFO" | jq -r '.data.buildQRCodeURL // empty')
+
+          echo "===================================================="
+          echo "蒲公英发布成功！"
+          echo "构建类型: $ACTUAL_TYPE"
+          echo "版本号: $VERSION (Build $BUILD_NO)"
+          [ -n "$SHORTCUT" ] && echo "应用固定短链接: https://www.pgyer.com/$SHORTCUT"
+          [ -n "$BUILD_KEY" ] && echo "本次版本直链: https://www.pgyer.com/$BUILD_KEY"
+          [ -n "$QR_URL" ] && echo "安装二维码: $QR_URL"
+          echo "===================================================="
+
+          {
+            echo "## 蒲公英发布成功"
+            echo ""
+            echo "- **构建类型**：\`$ACTUAL_TYPE\`"
+            echo "- **版本**：\`$VERSION\` (Build \`$BUILD_NO\`)"
+            echo "- **更新说明**：$UPDATE_DESC"
+            [ -n "$SHORTCUT" ] && echo "- **应用固定短链接**：https://www.pgyer.com/$SHORTCUT"
+            [ -n "$BUILD_KEY" ] && echo "- **本次版本直链**：https://www.pgyer.com/$BUILD_KEY"
+            if [ -n "$QR_URL" ]; then
+              echo ""
+              echo "![安装二维码]($QR_URL)"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
