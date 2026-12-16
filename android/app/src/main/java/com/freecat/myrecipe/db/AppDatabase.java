@@ -29,7 +29,7 @@ import com.freecat.myrecipe.db.entity.RecipeStep;
 
 @Database(
         entities = {Plan.class, Category.class, Recipe.class, Ingredient.class, RecipeStep.class, CookingSession.class, ActiveTimer.class, FridgeItem.class, CookingLog.class},
-        version = 3,
+        version = 4,
         exportSchema = false)
 public abstract class AppDatabase extends RoomDatabase {
     private static volatile AppDatabase instance;
@@ -59,6 +59,13 @@ public abstract class AppDatabase extends RoomDatabase {
         }
     };
 
+    private static final Migration MIGRATION_3_4 = new Migration(3, 4) {
+        @Override
+        public void migrate(SupportSQLiteDatabase database) {
+            database.execSQL("ALTER TABLE active_timers ADD COLUMN durationSeconds INTEGER NOT NULL DEFAULT 0");
+        }
+    };
+
     public abstract PlanDao planDao();
 
     public abstract CategoryDao categoryDao();
@@ -82,7 +89,7 @@ public abstract class AppDatabase extends RoomDatabase {
             synchronized (AppDatabase.class) {
                 if (instance == null) {
                     instance = Room.databaseBuilder(context.getApplicationContext(), AppDatabase.class, "blue_flavor_recipe.db")
-                            .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                             .build();
                 }
             }

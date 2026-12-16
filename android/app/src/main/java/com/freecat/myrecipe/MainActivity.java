@@ -9,6 +9,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Build;
 import android.provider.Settings;
+import android.view.KeyEvent;
 import android.view.WindowManager;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -34,6 +35,7 @@ import com.freecat.myrecipe.data.PlanRepository;
 import com.freecat.myrecipe.data.RecipeRepository;
 import com.freecat.myrecipe.data.CookingRepository;
 import com.freecat.myrecipe.timer.RecipeTimerManager;
+import com.freecat.myrecipe.voice.CookingVoiceSpeaker;
 
 import java.io.File;
 
@@ -57,6 +59,8 @@ public class MainActivity extends AppCompatActivity {
     private boolean pendingOpenCooking;
     private boolean pendingOpenImport;
     private boolean keepScreenOnRequested;
+    private volatile boolean volumeKeyNavEnabled;
+    private CookingVoiceSpeaker voiceSpeaker;
     private boolean handlingSystemBack;
     private boolean exitConfirmationVisible;
     private OnBackPressedCallback systemBackCallback;
@@ -116,6 +120,7 @@ public class MainActivity extends AppCompatActivity {
         });
         ViewCompat.requestApplyInsets(root);
         configureWebView();
+        voiceSpeaker = new CookingVoiceSpeaker(this);
         new Thread(() -> new RecipeTimerManager(this).restoreOnAppStart()).start();
         systemBackCallback = new OnBackPressedCallback(true) {
             @Override
@@ -197,6 +202,25 @@ public class MainActivity extends AppCompatActivity {
                     @Override
                     public void scanRecipeQrCode(String callbackId) {
                         MainActivity.this.scanRecipeQrCode(callbackId);
+                    }
+
+                    @Override
+                    public void speakText(String text, float rate) {
+                        if (voiceSpeaker != null) {
+                            voiceSpeaker.speak(text, rate);
+                        }
+                    }
+
+                    @Override
+                    public void stopSpeech() {
+                        if (voiceSpeaker != null) {
+                            voiceSpeaker.stop();
+                        }
+                    }
+
+                    @Override
+                    public void setVolumeKeyNavEnabled(boolean enabled) {
+                        volumeKeyNavEnabled = enabled;
                     }
                 });
         androidBridge.setPendingImportUri(pendingImportUri);
@@ -427,8 +451,35 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (volumeKeyNavEnabled && webView != null) {
+            int keyCode = event.getKeyCode();
+            if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
+                if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                    final String direction = keyCode == KeyEvent.KEYCODE_VOLUME_DOWN ? "next" : "prev";
+                    runOnUiThread(() -> {
+                        if (webView != null) {
+                            webView.evaluateJavascript(
+                                    "window.dispatchEvent(new CustomEvent('cooking-volume-nav',{detail:{direction:'"
+                                            + direction + "'}}));",
+                                    null);
+                        }
+                    });
+                }
+                return true;
+            }
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    @Override
     protected void onDestroy() {
+        volumeKeyNavEnabled = false;
         setKeepScreenOn(false);
+        if (voiceSpeaker != null) {
+            voiceSpeaker.shutdown();
+            voiceSpeaker = null;
+        }
         if (androidBridge != null) {
             androidBridge.close();
         }

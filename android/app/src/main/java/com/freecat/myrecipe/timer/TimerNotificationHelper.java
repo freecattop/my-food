@@ -25,7 +25,8 @@ import com.freecat.myrecipe.MainActivity;
 
 public class TimerNotificationHelper {
     public static final String CHANNEL_ID = "cooking_timer_alarm_v2";
-    private static final int NOTIFICATION_ID = 1001;
+    private static final int NOTIFICATION_ID_BASE = 1000;
+    private static final int MAX_NOTIFICATION_SLOTS = 4;
     private static final long ALERT_DURATION_MILLIS = 60_000L;
     private static final Object ALERT_LOCK = new Object();
     private static final Handler ALERT_HANDLER = new Handler(Looper.getMainLooper());
@@ -38,6 +39,11 @@ public class TimerNotificationHelper {
     }
 
     public void notifyTimerFinished(long recipeId, String recipeTitle, String label) {
+        notifyTimerFinished(1, recipeId, recipeTitle, label);
+    }
+
+    public void notifyTimerFinished(int timerId, long recipeId, String recipeTitle, String label) {
+        int slot = timerId > 0 ? timerId : 1;
         createChannel();
         Intent intent = new Intent(context, MainActivity.class);
         if (recipeId > 0) {
@@ -46,7 +52,7 @@ public class TimerNotificationHelper {
         intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         PendingIntent pendingIntent = PendingIntent.getActivity(
                 context,
-                1,
+                slot,
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
@@ -67,13 +73,25 @@ public class TimerNotificationHelper {
         if (manager != null && (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
                 || ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS)
                 == PackageManager.PERMISSION_GRANTED)) {
-            manager.notify(NOTIFICATION_ID, notification);
+            manager.notify(NOTIFICATION_ID_BASE + slot, notification);
         }
         playAlert();
         scheduleAutoStop();
     }
 
+    public void cancelNotification(int timerId) {
+        int slot = timerId > 0 ? timerId : 1;
+        NotificationManager notificationManager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (notificationManager != null) {
+            notificationManager.cancel(NOTIFICATION_ID_BASE + slot);
+        }
+    }
+
     public void stopAlert() {
+        stopAlert(true);
+    }
+
+    public void stopAlert(boolean cancelAllNotifications) {
         synchronized (ALERT_LOCK) {
             if (autoStopRunnable != null) {
                 ALERT_HANDLER.removeCallbacks(autoStopRunnable);
@@ -86,9 +104,13 @@ public class TimerNotificationHelper {
                 activeRingtone = null;
             }
         }
-        NotificationManager notificationManager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
-        if (notificationManager != null) {
-            notificationManager.cancel(NOTIFICATION_ID);
+        if (cancelAllNotifications) {
+            NotificationManager notificationManager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (notificationManager != null) {
+                for (int slot = 1; slot <= MAX_NOTIFICATION_SLOTS; slot++) {
+                    notificationManager.cancel(NOTIFICATION_ID_BASE + slot);
+                }
+            }
         }
         cancelVibration();
     }

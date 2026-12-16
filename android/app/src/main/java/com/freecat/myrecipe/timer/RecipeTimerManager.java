@@ -15,8 +15,14 @@ import com.freecat.myrecipe.db.AppDatabase;
 import com.freecat.myrecipe.db.entity.ActiveTimer;
 import com.freecat.myrecipe.db.entity.Recipe;
 
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
 public class RecipeTimerManager {
     public static final String ACTION_TIMER_ALARM = "com.freecat.myrecipe.TIMER_ALARM";
+    public static final String EXTRA_TIMER_ID = "timerId";
+    public static final int MAX_TIMERS = 4;
     private final Context context;
     private final AppDatabase database;
     private final AlarmManager alarmManager;
@@ -34,13 +40,19 @@ public class RecipeTimerManager {
             throw new IllegalArgumentException("计时需在1秒至24小时之间");
         }
         ensureTimerPermissions();
-        cancelAlarm();
-        notificationHelper.stopAlert();
+        List<ActiveTimer> existingTimers = database.activeTimerDao().listTimers();
+        int slotId = findTargetSlot(existingTimers, recipeId, stepId);
+        cancelAlarm(slotId);
+        notificationHelper.cancelNotification(slotId);
+        if (!hasCompletedTimerExcluding(existingTimers, slotId)) {
+            notificationHelper.stopAlert(false);
+        }
         ActiveTimer timer = new ActiveTimer();
-        timer.id = 1;
+        timer.id = slotId;
         timer.recipeId = recipeId;
         timer.stepId = stepId;
-        timer.label = label == null ? "倒计时" : label;
+        timer.label = label == null || label.trim().length() == 0 ? "倒计时" : label.trim();
+        timer.durationSeconds = durationSeconds;
         timer.endsAt = System.currentTimeMillis() + durationSeconds * 1000L;
         timer.remainingWhenPaused = 0L;
         timer.status = "running";
@@ -50,20 +62,28 @@ public class RecipeTimerManager {
     }
 
     public ActiveTimer pauseTimer() {
-        ActiveTimer timer = requiredTimer();
+        return pauseTimer(0);
+    }
+
+    public ActiveTimer pauseTimer(int timerId) {
+        ActiveTimer timer = requiredTimer(timerId);
         if (!"running".equals(timer.status)) {
             return timer;
         }
         timer.remainingWhenPaused = Math.max(0L, timer.endsAt - System.currentTimeMillis());
         timer.endsAt = 0L;
         timer.status = "paused";
-        cancelAlarm();
+        cancelAlarm(timer.id);
         database.activeTimerDao().upsert(timer);
         return timer;
     }
 
     public ActiveTimer resumeTimer() {
-        ActiveTimer timer = requiredTimer();
+        return resumeTimer(0);
+    }
+
+    public ActiveTimer resumeTimer(int timerId) {
+        ActiveTimer timer = requiredTimer(timerId);
         if (!"paused".equals(timer.status)) {
             return timer;
         }
@@ -80,9 +100,54 @@ public class RecipeTimerManager {
     }
 
     public void cancelTimer() {
-        cancelAlarm();
-        notificationHelper.stopAlert();
-        database.activeTimerDao().clearTimer();
+        cancelTimer(0);
+    }
+
+    public void cancelTimer(int timerId) {
+        if (timerId <= 0) {
+            for (int slot = 1; slot <= MAX_TIMERS; slot++) {
+                cancelAlarm(slot);
+            }
+            notificationHelper.stopAlert(true);
+            database.activeTimerDao().clearAll();
+            return;
+        }
+        cancelAlarm(timerId);
+        notificationHelper.cancelNotification(timerId);
+        database.activeTimerDao().deleteById(timerId);
+        List<ActiveTimer> remaining = database.activeTimerDao().listTimers();
+        if (!hasCompletedTimerExcluding(remaining, -1)) {
+            notificationHelper.stopAlert(false);
+        }
+    }
+
+    public void cancelRecipeTimers() {
+        List<ActiveTimer> timers = database.activeTimerDao().listTimers();
+        for (ActiveTimer timer : timers) {
+            if (timer.recipeId > 0) {
+                cancelAlarm(timer.id);
+                notificationHelper.cancelNotification(timer.id);
+            }
+        }
+        database.activeTimerDao().clearRecipeTimers();
+        List<ActiveTimer> remaining = database.activeTimerDao().listTimers();
+        if (!hasCompletedTimerExcluding(remaining, -1)) {
+            notificationHelper.stopAlert(false);
+        }
+    }
+
+    public List<ActiveTimer> listTimers() {
+        long now = System.currentTimeMillis();
+        List<ActiveTimer> timers = database.activeTimerDao().listTimers();
+        for (ActiveTimer timer : timers) {
+            if ("running".equals(timer.status) && timer.endsAt <= now) {
+                timer.status = "completed";
+                timer.endsAt = 0L;
+                timer.remainingWhenPaused = 0L;
+                database.activeTimerDao().upsert(timer);
+            }
+        }
+        return timers;
     }
 
     public void restoreOnAppStart() {
@@ -94,21 +159,32 @@ public class RecipeTimerManager {
     }
 
     public void onAlarmExpired() {
-        ActiveTimer timer = database.activeTimerDao().findTimer();
-        if (timer == null || !"running".equals(timer.status)) {
-            return;
+        onAlarmExpired(0);
+    }
+
+    public void onAlarmExpired(int timerId) {
+        long now = System.currentTimeMillis();
+        List<ActiveTimer> timers = database.activeTimerDao().listTimers();
+        for (ActiveTimer timer : timers) {
+            if (!"running".equals(timer.status)) {
+                continue;
+            }
+            boolean due = timer.endsAt <= now || (timer.id == timerId && timer.endsAt <= now + 1500L);
+            if (due) {
+                timer.status = "completed";
+                timer.endsAt = 0L;
+                timer.remainingWhenPaused = 0L;
+                database.activeTimerDao().upsert(timer);
+                Recipe recipe = timer.recipeId > 0 ? database.recipeDao().findById(timer.recipeId) : null;
+                notificationHelper.notifyTimerFinished(
+                        timer.id,
+                        timer.recipeId,
+                        recipe == null ? "蓝味食笺" : recipe.title,
+                        timer.label);
+            } else if (timer.id == timerId) {
+                schedule(timer);
+            }
         }
-        if (timer.endsAt > System.currentTimeMillis()) {
-            schedule(timer);
-            return;
-        }
-        timer.status = "completed";
-        timer.endsAt = 0L;
-        timer.remainingWhenPaused = 0L;
-        database.activeTimerDao().upsert(timer);
-        Recipe recipe = timer.recipeId > 0 ? database.recipeDao().findById(timer.recipeId) : null;
-        notificationHelper.notifyTimerFinished(timer.recipeId,
-                recipe == null ? "蓝味食笺" : recipe.title, timer.label);
     }
 
     public TimerPermissionState getPermissionState() {
@@ -149,20 +225,50 @@ public class RecipeTimerManager {
         return 0L;
     }
 
+    private int findTargetSlot(List<ActiveTimer> existingTimers, long recipeId, Long stepId) {
+        if (recipeId > 0 && stepId != null) {
+            for (ActiveTimer item : existingTimers) {
+                if (item.recipeId == recipeId && stepId.equals(item.stepId)) {
+                    return item.id;
+                }
+            }
+        }
+        Set<Integer> usedSlots = new HashSet<>();
+        for (ActiveTimer item : existingTimers) {
+            usedSlots.add(item.id);
+        }
+        for (int slot = 1; slot <= MAX_TIMERS; slot++) {
+            if (!usedSlots.contains(slot)) {
+                return slot;
+            }
+        }
+        throw new IllegalStateException("最多同时开启 " + MAX_TIMERS + " 个炉灶倒计时，请先关闭或取消一个");
+    }
+
+    private boolean hasCompletedTimerExcluding(List<ActiveTimer> timers, int excludedId) {
+        for (ActiveTimer item : timers) {
+            if (item.id != excludedId && "completed".equals(item.status)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private void restore() {
-        ActiveTimer timer = database.activeTimerDao().findTimer();
-        if (timer == null || !"running".equals(timer.status)) {
-            return;
-        }
-        if (timer.endsAt <= System.currentTimeMillis()) {
-            timer.status = "completed";
-            timer.endsAt = 0L;
-            timer.remainingWhenPaused = 0L;
-            database.activeTimerDao().upsert(timer);
-            return;
-        }
-        if (getPermissionState().exactAlarmGranted) {
-            schedule(timer);
+        long now = System.currentTimeMillis();
+        List<ActiveTimer> timers = database.activeTimerDao().listTimers();
+        for (ActiveTimer timer : timers) {
+            if (!"running".equals(timer.status)) {
+                continue;
+            }
+            if (timer.endsAt <= now) {
+                timer.status = "completed";
+                timer.endsAt = 0L;
+                timer.remainingWhenPaused = 0L;
+                database.activeTimerDao().upsert(timer);
+            } else if (getPermissionState().exactAlarmGranted) {
+                schedule(timer);
+            }
         }
     }
 
@@ -176,8 +282,19 @@ public class RecipeTimerManager {
         }
     }
 
-    private ActiveTimer requiredTimer() {
-        ActiveTimer timer = database.activeTimerDao().findTimer();
+    private ActiveTimer requiredTimer(int timerId) {
+        ActiveTimer timer = null;
+        if (timerId > 0) {
+            timer = database.activeTimerDao().findById(timerId);
+        } else {
+            List<ActiveTimer> timers = database.activeTimerDao().listTimers();
+            for (ActiveTimer item : timers) {
+                if (!"completed".equals(item.status)) {
+                    timer = item;
+                    break;
+                }
+            }
+        }
         if (timer == null || "completed".equals(timer.status)) {
             throw new IllegalStateException("当前没有可操作的倒计时");
         }
@@ -188,19 +305,21 @@ public class RecipeTimerManager {
         if (alarmManager == null) {
             throw new IllegalStateException("设备不支持倒计时提醒");
         }
-        alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, timer.endsAt, alarmPendingIntent());
+        alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, timer.endsAt, alarmPendingIntent(timer.id));
     }
 
-    private void cancelAlarm() {
+    private void cancelAlarm(int timerId) {
         if (alarmManager != null) {
-            alarmManager.cancel(alarmPendingIntent());
+            alarmManager.cancel(alarmPendingIntent(timerId));
         }
     }
 
-    private PendingIntent alarmPendingIntent() {
+    private PendingIntent alarmPendingIntent(int timerId) {
+        int slot = timerId > 0 ? timerId : 1;
         Intent intent = new Intent(context, TimerAlarmReceiver.class);
         intent.setAction(ACTION_TIMER_ALARM);
-        return PendingIntent.getBroadcast(context, 1, intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        intent.putExtra(EXTRA_TIMER_ID, slot);
+        return PendingIntent.getBroadcast(context, slot, intent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     }
 
     public static class TimerPermissionState {

@@ -577,33 +577,61 @@ public class AndroidBridge {
     }
 
     @JavascriptInterface
-    public void pauseTimer(String ignoredRequestJson, String callbackId) {
+    public void pauseTimer(final String requestJson, String callbackId) {
         execute(callbackId, new BridgeWork() {
             @Override
             public Object run() {
-                return cookingRepository.pauseTimer();
+                int timerId = (int) optionalLong(requestJson, "timerId");
+                return cookingRepository.pauseTimer(timerId);
             }
         });
     }
 
     @JavascriptInterface
-    public void resumeTimer(String ignoredRequestJson, String callbackId) {
+    public void resumeTimer(final String requestJson, String callbackId) {
         execute(callbackId, new BridgeWork() {
             @Override
             public Object run() {
-                return cookingRepository.resumeTimer();
+                int timerId = (int) optionalLong(requestJson, "timerId");
+                return cookingRepository.resumeTimer(timerId);
             }
         });
     }
 
     @JavascriptInterface
-    public void cancelTimer(String ignoredRequestJson, String callbackId) {
+    public void cancelTimer(final String requestJson, String callbackId) {
         execute(callbackId, new BridgeWork() {
             @Override
             public Object run() {
-                return cookingRepository.cancelTimer();
+                int timerId = (int) optionalLong(requestJson, "timerId");
+                return cookingRepository.cancelTimer(timerId);
             }
         });
+    }
+
+    @JavascriptInterface
+    public void speakText(final String requestJson, String callbackId) {
+        try {
+            SpeakRequest request = parseRequest(requestJson, SpeakRequest.class, "语音参数无效");
+            float rate = request.rate == null ? 1.0f : request.rate;
+            uiActions.speakText(request.text, rate);
+            deliver(callbackId, true, true);
+        } catch (Exception exception) {
+            deliver(callbackId, false, exception.getMessage());
+        }
+    }
+
+    @JavascriptInterface
+    public void stopSpeech(String ignoredRequestJson, String callbackId) {
+        uiActions.stopSpeech();
+        deliver(callbackId, true, true);
+    }
+
+    @JavascriptInterface
+    public void setVolumeKeyNavEnabled(final String requestJson, String callbackId) {
+        boolean enabled = optionalBoolean(requestJson, "enabled");
+        uiActions.setVolumeKeyNavEnabled(enabled);
+        deliver(callbackId, true, enabled);
     }
 
     @JavascriptInterface
@@ -742,6 +770,12 @@ public class AndroidBridge {
         void pickImportFile(String callbackId);
 
         void scanRecipeQrCode(String callbackId);
+
+        void speakText(String text, float rate);
+
+        void stopSpeech();
+
+        void setVolumeKeyNavEnabled(boolean enabled);
     }
 
     public static class CookingProgressRequest {
@@ -785,6 +819,11 @@ public class AndroidBridge {
 
     public static class LicenseActivationRequest {
         public String code;
+    }
+
+    public static class SpeakRequest {
+        public String text;
+        public Float rate;
     }
 
     public static class ExportResponse {

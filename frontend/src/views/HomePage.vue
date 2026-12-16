@@ -13,6 +13,7 @@ import {
 } from '../utils/illustrations'
 import { getStartCookingQuote } from '../utils/warmQuotes'
 import CatEmptyState from '../components/CatEmptyState.vue'
+import MultiTimerBoard from '../components/MultiTimerBoard.vue'
 
 const router = useRouter()
 const store = useAppStore()
@@ -22,7 +23,6 @@ const recipes = ref([])
 const searching = ref(false)
 const timerPopupVisible = ref(false)
 const timerBusy = ref(false)
-const customMinutes = ref('')
 const fridgeItemCount = ref(0)
 const chefQuoteVisible = ref(false)
 const chefQuote = ref('')
@@ -30,21 +30,20 @@ let searchTimer = null
 let searchSequence = 0
 
 const difficultyLabels = ['简单', '较易', '普通', '较难', '困难']
-const timerPresets = [
-  { label: '30 秒', durationSeconds: 30 },
-  { label: '1 分钟', durationSeconds: 60 },
-  { label: '3 分钟', durationSeconds: 180 },
-  { label: '5 分钟', durationSeconds: 300 },
-  { label: '10 分钟', durationSeconds: 600 },
-  { label: '15 分钟', durationSeconds: 900 },
-  { label: '20 分钟', durationSeconds: 1200 },
-  { label: '30 分钟', durationSeconds: 1800 }
-]
 const currentPlan = computed(() => store.currentPlan.value)
 const activeCooking = computed(() => store.state.activeCooking)
+const timers = computed(() => store.state.timers || [])
 const activeTimer = computed(() => store.state.activeTimer)
-const standaloneTimer = computed(() => activeTimer.value && Number(activeTimer.value.recipeId) === 0)
-const hasRunningTimer = computed(() => activeTimer.value && activeTimer.value.status !== 'completed')
+const standaloneTimers = computed(() => timers.value.filter((item) => Number(item.recipeId) === 0))
+const completedTimer = computed(() => timers.value.find((item) => item.status === 'completed') || null)
+const hasRunningTimer = computed(() => timers.value.some((item) => item.status !== 'completed'))
+const hasAnyTimer = computed(() => timers.value.length > 0)
+const primaryStandaloneTimer = computed(() => (
+  standaloneTimers.value.find((item) => item.status === 'completed')
+  || standaloneTimers.value.find((item) => item.status === 'running')
+  || standaloneTimers.value[0]
+  || null
+))
 const license = computed(() => store.state.license)
 const licenseText = computed(() => {
   if (license.value?.clockTampered) return '时间异常 · 仅查看/导出'
@@ -190,26 +189,19 @@ async function requestTimerPermissionsIfNeeded() {
   return false
 }
 
-async function startStandaloneTimer(durationSeconds, label) {
+async function startStandaloneTimer(payload) {
   if (timerBusy.value) return
   if (!await guardWriteAccess()) return
-  const normalizedSeconds = Number(durationSeconds)
+  const normalizedSeconds = Number(payload?.durationSeconds)
+  const label = String(payload?.label || '').trim() || '做菜倒计时'
   if (!Number.isInteger(normalizedSeconds) || normalizedSeconds < 1 || normalizedSeconds > 86400) {
     showFailToast('计时需在1秒至24小时之间')
     return
   }
   if (!await requestTimerPermissionsIfNeeded()) return
+  timerBusy.value = true
   try {
-    if (hasRunningTimer.value) {
-      await showConfirmDialog({
-        title: '替换倒计时',
-        message: `启动 ${label}倒计时将替换当前“${activeTimer.value.label || '倒计时'}”。`,
-        confirmButtonText: '替换'
-      })
-    }
-    timerBusy.value = true
-    await store.startStandaloneTimer(normalizedSeconds, `做菜倒计时 · ${label}`)
-    customMinutes.value = ''
+    await store.startStandaloneTimer(normalizedSeconds, label)
   } catch (error) {
     if (error?.message) showFailToast(error.message)
   } finally {
@@ -217,12 +209,13 @@ async function startStandaloneTimer(durationSeconds, label) {
   }
 }
 
-async function toggleStandaloneTimer() {
-  if (!activeTimer.value || timerBusy.value) return
+async function toggleTimerById(timerId) {
+  const target = timers.value.find((item) => item.id === timerId)
+  if (!target || timerBusy.value) return
   timerBusy.value = true
   try {
-    if (activeTimer.value.status === 'running') await store.pauseTimer()
-    else await store.resumeTimer()
+    if (target.status === 'running') await store.pauseTimer(timerId)
+    else await store.resumeTimer(timerId)
   } catch (error) {
     showFailToast(error.message || '倒计时操作失败')
   } finally {
@@ -230,11 +223,11 @@ async function toggleStandaloneTimer() {
   }
 }
 
-async function cancelStandaloneTimer() {
+async function cancelTimerById(timerId) {
   if (timerBusy.value) return
   timerBusy.value = true
   try {
-    await store.cancelTimer()
+    await store.cancelTimer(timerId)
   } catch (error) {
     showFailToast(error.message || '取消倒计时失败')
   } finally {
@@ -242,14 +235,19 @@ async function cancelStandaloneTimer() {
   }
 }
 
-async function acknowledgeStandaloneTimer() {
-  await cancelStandaloneTimer()
-  timerPopupVisible.value = false
+async function acknowledgeTimerById(timerId) {
+  await cancelTimerById(timerId)
 }
 
 async function closeTimerPopup() {
-  if (activeTimer.value?.status === 'completed') {
-    await acknowledgeStandaloneTimer()
+  const completedList = timers.value.filter((item) => item.status === 'completed')
+  if (completedList.length) {
+    for (const item of completedList) {
+      await cancelTimerById(item.id)
+    }
+    if (timers.value.length === 0) {
+      timerPopupVisible.value = false
+    }
     return
   }
   timerPopupVisible.value = false
@@ -259,7 +257,7 @@ let cookingTimer = null
 
 onMounted(() => {
   cookingTimer = window.setInterval(() => {
-    if (store.state.activeCooking || store.state.activeTimer) store.getCookingState().catch(() => {})
+    if (store.state.activeCooking || store.state.timers.length > 0) store.getCookingState().catch(() => {})
   }, 1000)
   loadFridgeCount()
 })
@@ -350,11 +348,12 @@ onBeforeUnmount(() => {
               <path d="M9 9.5H15M9 13H15M9 16.5H12.5" stroke="#7E4F2C" stroke-width="1.6" stroke-linecap="round" />
             </svg>
           </button>
-          <button class="data-button" :class="{ 'timer-active': hasRunningTimer }" type="button" title="做菜倒计时" aria-label="做菜倒计时" @click="openTimerPopup">
+          <button class="data-button timer-toolbar-btn" :class="{ 'timer-active': hasAnyTimer }" type="button" title="做菜倒计时" aria-label="做菜倒计时" @click="openTimerPopup">
             <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
               <circle cx="12" cy="13" r="7" fill="#F8D9B4" stroke="#7E4F2C" stroke-width="1.7" />
               <path d="M9.5 3.8H14.5M12 13V9.5M12 13L14.8 14.6" stroke="#7E4F2C" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
             </svg>
+            <span v-if="timers.length" class="timer-count-badge" :class="{ completed: Boolean(completedTimer) }">{{ timers.length }}</span>
           </button>
           <button class="data-button" type="button" title="管理分类" aria-label="管理分类" @click="router.push('/categories')">
             <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -430,16 +429,21 @@ onBeforeUnmount(() => {
         </button>
       </section>
 
-      <button v-if="standaloneTimer" class="standalone-timer-banner" type="button" @click="openTimerPopup">
-        <span><van-icon name="clock-o" /> {{ activeTimer.label || '做菜倒计时' }}</span>
-        <strong v-if="activeTimer.status === 'completed'">已完成</strong>
-        <strong v-else>{{ formatRemaining(store.state.timerRemainingMillis) }}</strong>
+      <button v-if="primaryStandaloneTimer" class="standalone-timer-banner" type="button" @click="openTimerPopup">
+        <span>
+          <van-icon name="clock-o" />
+          <template v-if="standaloneTimers.length > 1">{{ standaloneTimers.length }} 个灶台计时中 · {{ primaryStandaloneTimer.label || '做菜倒计时' }}</template>
+          <template v-else>{{ primaryStandaloneTimer.label || '做菜倒计时' }}</template>
+        </span>
+        <strong v-if="primaryStandaloneTimer.status === 'completed'">已完成</strong>
+        <strong v-else>{{ formatRemaining(primaryStandaloneTimer.remainingMillis) }}</strong>
         <van-icon name="arrow" />
       </button>
 
       <button v-if="activeCooking" class="cooking-banner" type="button" @click="router.push('/cooking')">
         <span>正在制作：《{{ activeCooking.recipeDetail?.recipe?.title || '菜谱' }}》</span>
-        <strong v-if="store.state.activeTimer && store.state.activeTimer.status !== 'completed'">{{ formatRemaining(store.state.timerRemainingMillis) }}</strong>
+        <strong v-if="timers.length && completedTimer">{{ completedTimer.label }} 已完成</strong>
+        <strong v-else-if="hasRunningTimer && activeTimer">{{ formatRemaining(store.state.timerRemainingMillis) }}</strong>
         <van-icon name="arrow" />
       </button>
 
@@ -549,29 +553,19 @@ onBeforeUnmount(() => {
     <van-popup v-model:show="timerPopupVisible" position="right" class="timer-popup" :close-on-click-overlay="false" :style="{ width: '100%', height: '100%' }">
       <section class="timer-sheet safe-area-bottom">
         <header class="timer-sheet-header">
-          <div><van-icon name="clock-o" size="21" /><h2>做菜倒计时</h2></div>
+          <div><van-icon name="clock-o" size="21" /><h2>多炉灶倒计时</h2></div>
           <button type="button" aria-label="关闭倒计时" @click="closeTimerPopup"><van-icon name="cross" size="20" /></button>
         </header>
-        <template v-if="activeTimer && activeTimer.status !== 'completed'">
-          <p class="timer-label">{{ activeTimer.label || '做菜倒计时' }}</p>
-          <strong class="timer-clock">{{ formatRemaining(store.state.timerRemainingMillis) }}</strong>
-          <div class="timer-controls">
-            <van-button block type="primary" :loading="timerBusy" @click="toggleStandaloneTimer">{{ activeTimer.status === 'running' ? '暂停' : '继续' }}</van-button>
-            <van-button block plain type="primary" :disabled="timerBusy" @click="cancelStandaloneTimer">取消</van-button>
-          </div>
-        </template>
-        <template v-else-if="activeTimer?.status === 'completed'">
-          <p class="timer-complete">【{{ activeTimer.label || '做菜倒计时' }}】已完成</p>
-          <van-button block type="primary" :loading="timerBusy" @click="acknowledgeStandaloneTimer">知道了</van-button>
-        </template>
-        <template v-else>
-          <p class="timer-intro">选择预设时长，或输入自定义分钟数后开始计时。</p>
-          <div class="timer-presets">
-            <van-button v-for="preset in timerPresets" :key="preset.durationSeconds" plain type="primary" :disabled="timerBusy" @click="startStandaloneTimer(preset.durationSeconds, preset.label)">{{ preset.label }}</van-button>
-          </div>
-          <van-field v-model="customMinutes" type="number" inputmode="numeric" label="自定义" placeholder="输入 1 至 1440 分钟" />
-          <van-button block type="primary" :loading="timerBusy" @click="startStandaloneTimer(Number(customMinutes) * 60, `${customMinutes} 分钟`)">开始自定义计时</van-button>
-        </template>
+        <div class="timer-sheet-body">
+          <MultiTimerBoard
+            :timers="timers"
+            :busy="timerBusy"
+            @start="startStandaloneTimer"
+            @toggle="toggleTimerById"
+            @cancel="cancelTimerById"
+            @acknowledge="acknowledgeTimerById"
+          />
+        </div>
       </section>
     </van-popup>
   </section>
@@ -840,6 +834,33 @@ onBeforeUnmount(() => {
   border-color: var(--brand-color);
   background: #f9d7ad;
   box-shadow: 0 0 0 2px rgba(220, 142, 74, 0.22);
+}
+
+.timer-toolbar-btn {
+  position: relative;
+}
+
+.timer-count-badge {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  display: inline-flex;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  align-items: center;
+  justify-content: center;
+  border: 1.5px solid #fffdf7;
+  border-radius: 999px;
+  background: #dc8e4a;
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.timer-count-badge.completed {
+  background: #cf5e50;
 }
 
 .home-content {
@@ -1255,6 +1276,7 @@ onBeforeUnmount(() => {
   display: flex;
   min-height: 100dvh;
   flex-direction: column;
+  overflow-y: auto;
   padding: max(20px, env(safe-area-inset-top)) 20px max(20px, calc(env(safe-area-inset-bottom) + 12px));
   background: var(--page-background);
 }
@@ -1263,7 +1285,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 12px;
+  margin-bottom: 14px;
 }
 
 .timer-sheet-header > div {
@@ -1291,72 +1313,11 @@ onBeforeUnmount(() => {
   color: var(--text-secondary);
 }
 
-.timer-intro {
-  margin: auto 0 18px;
-  color: var(--text-secondary);
-  font-size: 14px;
-  line-height: 1.6;
-  text-align: center;
-}
-
-.timer-presets {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
-  margin-bottom: 14px;
-}
-
-.timer-presets :deep(.van-button) {
-  height: 38px;
-  padding: 0 4px;
-  border-radius: 10px;
-  font-size: 13px;
-}
-
-.timer-sheet :deep(.van-field) {
-  margin: 0 0 12px;
-  padding: 10px 12px;
-  border: 1.5px solid var(--hairline-border);
-  border-radius: 12px;
-  background: var(--card-background);
-}
-
-.timer-sheet :deep(.van-button--primary) {
-  min-height: 44px;
-  border-radius: 22px;
-}
-
-.timer-label {
-  margin: auto 0 0;
-  overflow: hidden;
-  color: var(--text-secondary);
-  font-size: 15px;
-  text-align: center;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.timer-clock {
-  display: block;
-  margin: 10px 0 auto;
-  color: var(--text-primary);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 56px;
-  letter-spacing: 1px;
-  text-align: center;
-}
-
-.timer-controls {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-}
-
-.timer-complete {
-  margin: auto 0 18px;
-  color: var(--wood-color);
-  font-size: 18px;
-  text-align: center;
+.timer-sheet-body {
+  flex: 1;
+  width: 100%;
+  max-width: 460px;
+  margin: 0 auto;
 }
 
 @media (min-width: 560px) {

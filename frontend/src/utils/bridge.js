@@ -2,6 +2,8 @@ const pendingCalls = new Map()
 let sequence = 0
 const DEFAULT_TRIAL_MINUTES = 30 * 24 * 60
 
+const MAX_TIMERS = 4
+
 const mockState = {
   plans: [],
   categories: [],
@@ -12,7 +14,7 @@ const mockState = {
   cookingLogs: [],
   selectedPlanId: 0,
   cookingSession: null,
-  activeTimer: null,
+  activeTimers: [],
   pendingImportPreview: null,
   license: { firstInstallAt: Date.now(), permanent: false, activated: false }
 }
@@ -228,26 +230,69 @@ function mockCookingStats(planId) {
   })
 }
 
-function mockCookingState() {
-  const timer = mockState.activeTimer
-  let remainingMillis = 0
-  if (timer?.status === 'running') {
-    remainingMillis = Math.max(0, timer.endsAt - Date.now())
-    if (remainingMillis === 0) {
+function mockTimerRemaining(timer, now = Date.now()) {
+  if (!timer) return 0
+  if (timer.status === 'running') {
+    const remaining = Math.max(0, timer.endsAt - now)
+    if (remaining === 0) {
       timer.status = 'completed'
       timer.endsAt = 0
       timer.remainingWhenPaused = 0
     }
-  } else if (timer?.status === 'paused') {
-    remainingMillis = timer.remainingWhenPaused
+    return remaining
   }
+  if (timer.status === 'paused') return Number(timer.remainingWhenPaused || 0)
+  return 0
+}
+
+function allocateMockTimerSlot(recipeId, stepId) {
+  if (recipeId > 0 && stepId) {
+    const existing = mockState.activeTimers.find((item) => item.recipeId === recipeId && item.stepId === stepId)
+    if (existing) return existing.id
+  }
+  const used = new Set(mockState.activeTimers.map((item) => item.id))
+  for (let slot = 1; slot <= MAX_TIMERS; slot += 1) {
+    if (!used.has(slot)) return slot
+  }
+  throw new Error(`最多同时开启 ${MAX_TIMERS} 个炉灶倒计时，请先关闭或取消一个`)
+}
+
+function findMockTargetTimer(timerId) {
+  const id = Number(timerId || 0)
+  if (id > 0) return mockState.activeTimers.find((item) => item.id === id) || null
+  return mockState.activeTimers.find((item) => item.status !== 'completed') || mockState.activeTimers[0] || null
+}
+
+function mockCookingState() {
+  const now = Date.now()
+  const timers = mockState.activeTimers
+    .slice()
+    .sort((left, right) => left.id - right.id)
+    .map((timer) => {
+      const remainingMillis = mockTimerRemaining(timer, now)
+      return { ...timer, remainingMillis }
+    })
+
+  let primary = null
+  for (const timer of timers) {
+    if (!primary) {
+      primary = timer
+    } else if (timer.status === 'completed' && primary.status !== 'completed') {
+      primary = timer
+    } else if (timer.status === 'running' && primary.status !== 'completed'
+      && (primary.status !== 'running' || timer.endsAt < primary.endsAt)) {
+      primary = timer
+    }
+  }
+
   return clone({
     session: mockState.cookingSession,
     recipeDetail: mockState.cookingSession ? recipeDetail(mockState.cookingSession.recipeId) : null,
     checkedIngredientIds: mockState.cookingSession?.checkedIngredientIdsJson || [],
     completedStepIds: mockState.cookingSession?.completedStepIdsJson || [],
-    activeTimer: timer,
-    remainingMillis,
+    timers,
+    activeTimer: primary,
+    remainingMillis: primary ? primary.remainingMillis : 0,
     permissions: { notificationGranted: true, exactAlarmGranted: true }
   })
 }
@@ -748,7 +793,7 @@ function callMock(method, payload) {
     const recipe = getMockRecipe(payload.recipeId)
     if (mockState.cookingSession && mockState.cookingSession.recipeId !== recipe.id) {
       if (!payload.replaceExisting) throw new Error(`当前正在制作《${getMockRecipe(mockState.cookingSession.recipeId).title}》，请确认切换`)
-      mockState.activeTimer = null
+      mockState.activeTimers = mockState.activeTimers.filter((item) => Number(item.recipeId) <= 0)
     }
     if (!mockState.cookingSession || mockState.cookingSession.recipeId !== recipe.id) {
       mockState.cookingSession = {
@@ -772,7 +817,7 @@ function callMock(method, payload) {
     const session = requireMockCookingSession()
     if (payload.recordCount !== false) recordMockCook(session.recipeId, payload.reviewNote)
     mockState.cookingSession = null
-    mockState.activeTimer = null
+    mockState.activeTimers = mockState.activeTimers.filter((item) => Number(item.recipeId) <= 0)
     return mockCookingState()
   }
   if (method === 'recordManualCook') {
@@ -791,33 +836,41 @@ function callMock(method, payload) {
     const durationSeconds = Number(payload.durationSeconds)
     if (session.recipeId !== Number(payload.recipeId)) throw new Error('计时菜谱无效')
     if (!Number.isInteger(durationSeconds) || durationSeconds < 1 || durationSeconds > 86400) throw new Error('计时需在1秒至24小时之间')
-    mockState.activeTimer = {
-      id: 1,
+    const stepId = payload.stepId ? Number(payload.stepId) : null
+    const slotId = allocateMockTimerSlot(session.recipeId, stepId)
+    const timer = {
+      id: slotId,
       recipeId: session.recipeId,
-      stepId: payload.stepId || null,
-      label: String(payload.label || '倒计时'),
+      stepId,
+      label: String(payload.label || '倒计时').trim() || '倒计时',
+      durationSeconds,
       endsAt: now + durationSeconds * 1000,
       remainingWhenPaused: 0,
       status: 'running'
     }
+    mockState.activeTimers = mockState.activeTimers.filter((item) => item.id !== slotId)
+    mockState.activeTimers.push(timer)
     return mockCookingState()
   }
   if (method === 'startStandaloneTimer') {
     const durationSeconds = Number(payload.durationSeconds)
     if (!Number.isInteger(durationSeconds) || durationSeconds < 1 || durationSeconds > 86400) throw new Error('计时需在1秒至24小时之间')
-    mockState.activeTimer = {
-      id: 1,
+    const slotId = allocateMockTimerSlot(0, null)
+    const timer = {
+      id: slotId,
       recipeId: 0,
       stepId: null,
-      label: String(payload.label || '做菜倒计时'),
+      label: String(payload.label || '做菜倒计时').trim() || '做菜倒计时',
+      durationSeconds,
       endsAt: now + durationSeconds * 1000,
       remainingWhenPaused: 0,
       status: 'running'
     }
+    mockState.activeTimers.push(timer)
     return mockCookingState()
   }
   if (method === 'pauseTimer') {
-    const timer = mockState.activeTimer
+    const timer = findMockTargetTimer(payload.timerId)
     if (!timer || timer.status === 'completed') throw new Error('当前没有可操作的倒计时')
     if (timer.status === 'running') {
       timer.remainingWhenPaused = Math.max(0, timer.endsAt - now)
@@ -827,7 +880,7 @@ function callMock(method, payload) {
     return mockCookingState()
   }
   if (method === 'resumeTimer') {
-    const timer = mockState.activeTimer
+    const timer = findMockTargetTimer(payload.timerId)
     if (!timer || timer.status === 'completed') throw new Error('当前没有可操作的倒计时')
     if (timer.status === 'paused') {
       if (timer.remainingWhenPaused < 1) throw new Error('倒计时已结束')
@@ -838,9 +891,41 @@ function callMock(method, payload) {
     return mockCookingState()
   }
   if (method === 'cancelTimer') {
-    mockState.activeTimer = null
+    const timerId = Number(payload.timerId || 0)
+    if (timerId > 0) {
+      mockState.activeTimers = mockState.activeTimers.filter((item) => item.id !== timerId)
+    } else {
+      mockState.activeTimers = []
+    }
     return mockCookingState()
   }
+  if (method === 'speakText') {
+    const text = String(payload.text || '').trim()
+    const rate = Math.max(0.6, Math.min(1.6, Number(payload.rate || 1.0) || 1.0))
+    if (text && typeof window !== 'undefined' && 'speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined') {
+      try {
+        window.speechSynthesis.cancel()
+        const utterance = new SpeechSynthesisUtterance(text)
+        utterance.lang = 'zh-CN'
+        utterance.rate = rate
+        window.speechSynthesis.speak(utterance)
+      } catch {
+        // 浏览器禁用或无语音引擎时静默忽略。
+      }
+    }
+    return { supported: typeof window !== 'undefined' && 'speechSynthesis' in window }
+  }
+  if (method === 'stopSpeech') {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel()
+      } catch {
+        // 忽略停止异常。
+      }
+    }
+    return true
+  }
+  if (method === 'setVolumeKeyNavEnabled') return Boolean(payload.enabled)
   if (method === 'setKeepScreenOn') return true
   if (method === 'requestTimerPermissions') return { notificationGranted: true, exactAlarmGranted: true }
   throw new Error(`暂不支持 ${method}`)

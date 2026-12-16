@@ -10,6 +10,7 @@ public class ActiveTimer {
     public long recipeId;
     public Long stepId;
     public String label;
+    public long durationSeconds;
     public long endsAt;
     public long remainingWhenPaused;
     public String status;

@@ -7,6 +7,7 @@ const state = reactive({
   recipes: [],
   selectedPlanId: 0,
   activeCooking: null,
+  timers: [],
   activeTimer: null,
   timerRemainingMillis: 0,
   timerPermissions: null,
@@ -26,8 +27,12 @@ function applyBootstrap(payload) {
 
 function applyCookingState(payload) {
   state.activeCooking = payload?.session ? payload : null
-  state.activeTimer = payload?.activeTimer || null
-  state.timerRemainingMillis = Number(payload?.remainingMillis || 0)
+  const timers = Array.isArray(payload?.timers)
+    ? payload.timers
+    : (payload?.activeTimer ? [{ ...payload.activeTimer, remainingMillis: Number(payload.remainingMillis || 0) }] : [])
+  state.timers = timers
+  state.activeTimer = payload?.activeTimer || timers[0] || null
+  state.timerRemainingMillis = Number(payload?.remainingMillis || state.activeTimer?.remainingMillis || 0)
   state.timerPermissions = payload?.permissions || null
 }
 
@@ -126,11 +131,14 @@ export function useAppStore() {
     getCookingStats: (planId = state.selectedPlanId) => callNative('getCookingStats', { planId }),
     startTimer: (payload) => mutateCooking('startTimer', payload),
     startStandaloneTimer: (durationSeconds, label = '做菜倒计时') => mutateCooking('startStandaloneTimer', { durationSeconds, label }),
-    pauseTimer: () => mutateCooking('pauseTimer'),
-    resumeTimer: () => mutateCooking('resumeTimer'),
-    cancelTimer: () => mutateCooking('cancelTimer'),
+    pauseTimer: (timerId = 0) => mutateCooking('pauseTimer', { timerId }),
+    resumeTimer: (timerId = 0) => mutateCooking('resumeTimer', { timerId }),
+    cancelTimer: (timerId = 0) => mutateCooking('cancelTimer', { timerId }),
     setKeepScreenOn: (enabled) => callNative('setKeepScreenOn', { enabled }),
     requestTimerPermissions: () => callNative('requestTimerPermissions'),
+    speakText: (text, rate = 1.0) => callNative('speakText', { text, rate }),
+    stopSpeech: () => callNative('stopSpeech'),
+    setVolumeKeyNavEnabled: (enabled) => callNative('setVolumeKeyNavEnabled', { enabled: Boolean(enabled) }),
     exportRecipe: (recipeId) => callNative('exportRecipe', { recipeId }),
     generateRecipeQrCode: (recipeId) => callNative('generateRecipeQrCode', { recipeId }),
     exportPlan: (planId) => callNative('exportPlan', { planId }),

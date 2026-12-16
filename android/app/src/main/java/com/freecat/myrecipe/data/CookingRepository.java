@@ -45,8 +45,32 @@ public class CookingRepository {
             state.checkedIngredientIds = new ArrayList<>();
             state.completedStepIds = new ArrayList<>();
         }
-        state.activeTimer = database.activeTimerDao().findTimer();
-        state.remainingMillis = timerManager.getRemainingMillis(state.activeTimer);
+        List<ActiveTimer> rawTimers = timerManager.listTimers();
+        ActiveTimer primaryTimer = null;
+        for (ActiveTimer timer : rawTimers) {
+            TimerItem item = new TimerItem();
+            item.id = timer.id;
+            item.recipeId = timer.recipeId;
+            item.stepId = timer.stepId;
+            item.label = timer.label;
+            item.durationSeconds = timer.durationSeconds;
+            item.endsAt = timer.endsAt;
+            item.remainingWhenPaused = timer.remainingWhenPaused;
+            item.status = timer.status;
+            item.remainingMillis = timerManager.getRemainingMillis(timer);
+            state.timers.add(item);
+            if (primaryTimer == null) {
+                primaryTimer = timer;
+            } else if ("completed".equals(timer.status) && !"completed".equals(primaryTimer.status)) {
+                primaryTimer = timer;
+            } else if ("running".equals(timer.status)
+                    && !"completed".equals(primaryTimer.status)
+                    && (!"running".equals(primaryTimer.status) || timer.endsAt < primaryTimer.endsAt)) {
+                primaryTimer = timer;
+            }
+        }
+        state.activeTimer = primaryTimer;
+        state.remainingMillis = timerManager.getRemainingMillis(primaryTimer);
         state.permissions = timerManager.getPermissionState();
         return state;
     }
@@ -93,7 +117,7 @@ public class CookingRepository {
         CookingSession session = requiredSession();
         final long recipeId = session.recipeId;
         final String normalizedNote = normalizeReviewNote(reviewNote);
-        timerManager.cancelTimer();
+        timerManager.cancelRecipeTimers();
         database.runInTransaction(() -> {
             database.cookingSessionDao().clearSession();
             if (recordCount) {
@@ -152,6 +176,7 @@ public class CookingRepository {
     }
 
     public CookingState startTimer(TimerStartRequest request) {
+        licenseManager.requireActiveWriteAccess();
         CookingSession session = requiredSession();
         if (request == null || request.recipeId != session.recipeId) {
             throw new IllegalArgumentException("计时菜谱无效");
@@ -161,6 +186,7 @@ public class CookingRepository {
     }
 
     public CookingState startStandaloneTimer(long durationSeconds, String label) {
+        licenseManager.requireActiveWriteAccess();
         timerManager.startTimer(0L, null,
                 label == null || label.trim().length() == 0 ? "做菜倒计时" : label.trim(),
                 durationSeconds);
@@ -168,17 +194,29 @@ public class CookingRepository {
     }
 
     public CookingState pauseTimer() {
-        timerManager.pauseTimer();
+        return pauseTimer(0);
+    }
+
+    public CookingState pauseTimer(int timerId) {
+        timerManager.pauseTimer(timerId);
         return getCookingState();
     }
 
     public CookingState resumeTimer() {
-        timerManager.resumeTimer();
+        return resumeTimer(0);
+    }
+
+    public CookingState resumeTimer(int timerId) {
+        timerManager.resumeTimer(timerId);
         return getCookingState();
     }
 
     public CookingState cancelTimer() {
-        timerManager.cancelTimer();
+        return cancelTimer(0);
+    }
+
+    public CookingState cancelTimer(int timerId) {
+        timerManager.cancelTimer(timerId);
         return getCookingState();
     }
 
@@ -219,9 +257,22 @@ public class CookingRepository {
         public RecipeRepository.RecipeDetail recipeDetail;
         public List<Long> checkedIngredientIds;
         public List<Long> completedStepIds;
+        public List<TimerItem> timers = new ArrayList<>();
         public ActiveTimer activeTimer;
         public long remainingMillis;
         public RecipeTimerManager.TimerPermissionState permissions;
+    }
+
+    public static class TimerItem {
+        public int id;
+        public long recipeId;
+        public Long stepId;
+        public String label;
+        public long durationSeconds;
+        public long endsAt;
+        public long remainingWhenPaused;
+        public String status;
+        public long remainingMillis;
     }
 
     public static class TimerStartRequest {

@@ -13,6 +13,7 @@ public class TimerAlarmReceiver extends BroadcastReceiver {
         }
         final PendingResult pendingResult = goAsync();
         final Context applicationContext = context.getApplicationContext();
+        final int timerId = intent.getIntExtra(RecipeTimerManager.EXTRA_TIMER_ID, 0);
         new Thread(new Runnable() {
             @Override
             public void run() {
@@ -23,7 +24,7 @@ public class TimerAlarmReceiver extends BroadcastReceiver {
                     wakeLock.acquire(10_000L);
                 }
                 try {
-                    new RecipeTimerManager(applicationContext).onAlarmExpired();
+                    new RecipeTimerManager(applicationContext).onAlarmExpired(timerId);
                 } finally {
                     if (wakeLock != null && wakeLock.isHeld()) {
                         wakeLock.release();
